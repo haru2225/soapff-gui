@@ -85,6 +85,7 @@ variable thw index 19
 variable tow index 20
 variable seed index 12345
 variable dump_group index clay        # atoms in the trajectories (clay or all)
+variable wdump index 0                 # 04: steps between frames of shear_<s>_water.dump (water + Na; 0 = none; 1000 = 1 ps at dt 1 fs)
 variable gpu index 0                  # job.sh (go.sh GPU=...): 1 = this LAMMPS runs with the GPU or KOKKOS suffix (-sf gpu / kk)
 variable gputri index 0               # job.sh: 1 = its pppm also runs a triclinic box (the shear) on the GPU (newer LAMMPS); 0 = pppm on the CPU
 variable omp index 0                  # job.sh (go.sh OMP=...): 1 = -sf omp (OpenMP threads); a triclinic box: plain pppm (pppm/omp may not take one)
@@ -444,6 +445,9 @@ fix fpart part ave/time $(v_nso/5) 1 $(v_nso/5) c_pcom[1] c_pcom[2] c_pcom[3] c_
 fix fprof all ave/time $(v_nso/10) 10 ${nso} c_zpw[2] c_zpw[1] c_zvw[1] c_zpc c_zvc[1] c_zta[1] mode vector file prof_${sigma}.$(step).dat
 dump dm ${dump_group} custom ${ndump} shear_${sigma}.dump id mol type xu yu zu
 dump_modify dm append yes
+# the water and the Na every wdump steps (their motion: MSD, residence at the surfaces, exchanges): shear_<s>_water.dump
+group wna union water na
+if "${wdump} > 0" then "dump dw wna custom ${wdump} shear_${sigma}_water.dump id mol type xu yu zu vx vy vz" "dump_modify dw append yes"
 run ${Se} upto
 if "$(step) < ${Se}" then "jump SELF stop"
 write_dump all custom shear_${sigma}_all_$(step).dump id mol type xu yu zu
