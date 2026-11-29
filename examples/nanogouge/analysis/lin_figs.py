@@ -158,7 +158,8 @@ def phase_numbers(r):
     sh, out = r['sh'], []
     for k, sg in enumerate(r['segs']):
         win = sg['win'] if len(sg['win']) else sg['rows']
-        d = dict(k=k, rate=sg['rate'], mu=np.nanmean(sh['mu'][win]), tau=np.nanmean(sh['tau'][win]), sn=np.nanmean(sh['sn'][win]),
+        # steady mu = mean tau / mean sigma_n (the mean of tau / sigma_n of each output is spoiled by sigma_n near 0)
+        d = dict(k=k, rate=sg['rate'], mu=np.nanmean(sh['tau'][win]) / np.nanmean(sh['sn'][win]), tau=np.nanmean(sh['tau'][win]), sn=np.nanmean(sh['sn'][win]),
                  phi=1 - np.nanmean(sh['rho'][win]) / RHO_S, V=sg['rate'] * np.nanmean(sh['lz'][win]) * 1e-10,
                  s0=sh['step'][sg['rows'][0]], s1=sh['step'][sg['rows'][-1]], g1=sh['gamma'][sg['rows'][-1]])
         d.update(r2=np.nan, share=np.nan, stack=np.nan)
@@ -212,6 +213,12 @@ def wlab(w):
 
 
 # ---------------- figures ----------------
+def runmean(x, y, width):
+    """mean of y over x - width/2 .. x + width/2 (fewer points at the ends)"""
+    x = np.asarray(x, float); y = np.asarray(y, float)
+    return np.array([np.nanmean(y[(x >= xi - width / 2) & (x <= xi + width / 2)]) for xi in x])
+
+
 def fig3(R, sig, ws, cols, fn, rows):
     """shear stress, porosity, nematic order and mu against the shear strain (Lin & Hatano 2024, Fig. 3)"""
     ws = [w for w in ws if (w['folder'], sig) in R]
@@ -221,9 +228,14 @@ def fig3(R, sig, ws, cols, fn, rows):
     bounds = {}
     for w, col in zip(ws, cols):
         r = R[(w['folder'], sig)]; sh = r['sh']; g = sh['gamma']; phi = 1 - sh['rho'] / RHO_S
-        ax[0, 0].plot(g, sh['tau'], color=col, lw=LW)
+        # mu = tau / sigma (the normal stress set by the barostat): tau / sn of one output swings through 0 (sn fluctuates by its own
+        # size in a small box); thin: each output, thick: running mean over 0.5 of strain
+        mus = np.asarray(sh['tau']) / float(sig)
+        for k, y in ((0, np.asarray(sh['tau'])), (1, mus)):
+            a = ax[0, 0] if k == 0 else ax[1, 1]
+            a.plot(g, y, color=col, lw=PX, alpha=0.45)
+            a.plot(g, runmean(g, y, 0.5), color=col, lw=LW * 1.5)
         ax[0, 1].plot(g, phi, color=col, lw=LW)
-        ax[1, 1].plot(g, sh['mu'], color=col, lw=LW)
         for sg in r['segs'][1:]:
             bounds[round(float(g[sg['rows'][0]]), 2)] = sg['rate']
         S = np.full(len(g), np.nan)
@@ -233,7 +245,7 @@ def fig3(R, sig, ws, cols, fn, rows):
             ax[1, 0].plot(gp, Sp, color=col, lw=LW)
             S = np.interp(sh['step'], r['pst'], Sp, left=np.nan, right=np.nan)
         for i in range(len(g)):
-            rows.append([w['name'], w['mwmc'], sig, sh['step'][i], g[i], sh['tau'][i], sh['sn'][i], sh['mu'][i], phi[i], S[i], sh['rate'][i]])
+            rows.append([w['name'], w['mwmc'], sig, sh['step'][i], g[i], sh['tau'][i], sh['sn'][i], mus[i], phi[i], S[i], sh['rate'][i]])
     for a in ax.ravel():
         for gb, rt in sorted(bounds.items()):
             a.axvline(gb, color=MUTED, lw=PX, ls=(0, (2, 2)), zorder=1)
@@ -241,7 +253,7 @@ def fig3(R, sig, ws, cols, fn, rows):
         ax[0, 0].annotate(hs.rl(rt), (gb, 1), xycoords=('data', 'axes fraction'), xytext=(3, -3), textcoords='offset points',
                           ha='left', va='top', fontsize=8, color=INK2)
     for (i, j), lab in {(0, 0): 'shear stress τ (MPa)', (0, 1): 'porosity φ = 1 − ρb / ρs', (1, 0): 'nematic order S',
-                        (1, 1): 'friction coefficient μ = τ / σn'}.items():
+                        (1, 1): f'friction coefficient μ = τ / σn ({sig} MPa)'}.items():
         a = ax[i, j]; style(a); a.set_xlabel('shear strain γ'); a.set_ylabel(lab)
     ax[1, 0].set_ylim(0, 1)
     head(fig, f'Shear at σn = {sig} MPa against the strain (cf. Lin & Hatano 2024, Fig. 3)', [(wlab(w), col, 'line') for w, col in zip(ws, cols)])
