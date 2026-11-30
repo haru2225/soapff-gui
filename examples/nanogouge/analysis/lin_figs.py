@@ -319,6 +319,54 @@ def fig6(R, sig, ws, fn):
     layout(fig); fig.savefig(fn); plt.close(fig)
 
 
+def fig6w(R, sig, ws, fn, dg=0.5):
+    """as Lin & Hatano Fig. 6: per strain window of dg (their 0.5), the velocity profile (mean over the window) and the mean angle
+    between the particle normals and z per layer (all particle frames of the window), one line per window, light (early) to dark"""
+    ws = [w for w in ws if (w['folder'], sig) in R]
+    if not ws:
+        return
+    fig, ax = plt.subplots(len(ws), 2, figsize=(9.6, 2.9 * len(ws) + HEAD + 0.4), squeeze=False)
+    gend = max(float(R[(w['folder'], sig)]['sh']['gamma'][-1]) for w in ws)
+    wins = [(g0, g0 + dg) for g0 in np.arange(0, gend, dg) if g0 + dg <= gend + 1e-6]
+    cols = [SEQ[int(round(i))] for i in np.linspace(0, len(SEQ) - 1, len(wins))]
+    for k, w in enumerate(ws):
+        r = R[(w['folder'], sig)]; sh = r['sh']
+        a = ax[k, 0]; a.plot([0, 1], [0, 1], color=MUTED, lw=PX * 2, zorder=1)
+        if 'prof' in r:
+            gf = np.interp(r['fst'], sh['step'], sh['gamma'])
+            for (g0, g1), c in zip(wins, cols):
+                m = (gf > g0) & (gf <= g1)
+                if not m.any():
+                    continue
+                D = r['prof'][m]; nw, nc = D[:, :, 1], D[:, :, 3]
+                v = ((D[:, :, 2] * nw + D[:, :, 4] * nc).sum(0)) / np.maximum((nw + nc).sum(0), 1e-9)
+                st = r['fst'][m]; Lz = np.mean(np.interp(st, sh['step'], sh['lz'])); rt = np.mean(np.interp(st, sh['step'], sh['rate']))
+                V = rt * 1e-15 * Lz                                     # A/fs (rate in 1/s)
+                u = v / V; zz = D[0, :, 0]; u = u - np.mean(u - zz)
+                a.plot(u, zz, color=c, lw=LW)
+        style(a, wlab(w)); a.set_xlabel('vx / (γ̇ Lz)'); a.set_ylabel('z / Lz')
+        a = ax[k, 1]
+        if 'pst' in r:
+            gp = np.interp(r['pst'], sh['step'], sh['gamma']); nb = 8; b = np.linspace(0, 1, nb + 1); mid = 0.5 * (b[1:] + b[:-1])
+            def prof(idx):
+                A, Z = [], []
+                for i in idx:
+                    n, _, _ = frame_geometry(r['com'][i], r['gyr'][i]); H = r['box'](r['pst'][i])
+                    A.append(np.degrees(np.arccos(np.clip(np.abs(n[:, 2]), 0, 1)))); Z.append((r['com'][i] @ np.linalg.inv(H).T)[:, 2] % 1.0)
+                A, Z = np.concatenate(A), np.concatenate(Z)
+                return [np.mean(A[(Z >= b[q]) & (Z < b[q + 1])]) if ((Z >= b[q]) & (Z < b[q + 1])).any() else np.nan for q in range(nb)]
+            a.plot(prof([0]), mid, color='k', lw=LW, zorder=3)
+            for (g0, g1), c in zip(wins, cols):
+                idx = np.where((gp > g0) & (gp <= g1))[0]
+                if len(idx):
+                    a.plot(prof(idx), mid, color=c, lw=LW)
+        a.axvline(10, color=MUTED, lw=PX, ls=(0, (3, 2)))
+        a.set_xlim(0, 90); style(a, 'particle normal to z (layer means)'); a.set_xlabel('angle to z (deg)'); a.set_ylabel('z / Lz')
+    head(fig, f'Profiles per strain window of {dg:g}, σn = {sig} MPa (cf. Lin & Hatano 2024, Fig. 6)',
+         [(f'{g0:g}–{g1:g}', c, 'line') for (g0, g1), c in zip(wins, cols)] + [('γ 0', 'k', 'line')])
+    layout(fig); fig.savefig(fn); plt.close(fig)
+
+
 def fig7(R, sigs, ws, cols, fn):
     nw = len(ws)
     fig = plt.figure(figsize=(max(7.2, 2.0 * nw + 0.6), 2.4 * len(sigs) + 2.8 + HEAD))
@@ -500,6 +548,7 @@ def main():
     for name, draw in (('fig3', lambda: [fig3(R, s, ws, cols, o(f'lin_fig3_strain_{s}.png'), f3rows[s]) for s in sigs]),
                     ('fig5', lambda: fig5(R, sigs, ws, cols, o('lin_fig5_rate.png'))),
                     ('fig6', lambda: [fig6(R, s, ws, o(f'lin_fig6_profiles_{s}.png')) for s in sigs]),
+                    ('fig6w', lambda: [fig6w(R, s, ws, o(f'lin_fig6_windows_{s}.png')) for s in sigs]),
                     ('fig7', lambda: fig7(R, sigs, ws, cols, o('lin_fig7_stacking.png'))),
                     ('fig8', lambda: fig8(R, sigs, ws, cols, o('lin_fig8_healing.png'), hrows)),
                     ('fig9', lambda: fig9(R, sigs, ws, o('lin_fig9_a_b.png'))),
