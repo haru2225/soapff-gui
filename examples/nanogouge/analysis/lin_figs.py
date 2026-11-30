@@ -325,7 +325,7 @@ def fig6w(R, sig, ws, fn, dg=0.5):
     ws = [w for w in ws if (w['folder'], sig) in R]
     if not ws:
         return
-    fig, ax = plt.subplots(len(ws), 2, figsize=(9.6, 2.9 * len(ws) + HEAD + 0.4), squeeze=False)
+    fig, ax = plt.subplots(len(ws), 3, figsize=(12.6, 2.9 * len(ws) + HEAD + 0.4), squeeze=False)
     gend = max(float(R[(w['folder'], sig)]['sh']['gamma'][-1]) for w in ws)
     wins = [(g0, g0 + dg) for g0 in np.arange(0, gend, dg) if g0 + dg <= gend + 1e-6]
     cols = [SEQ[int(round(i))] for i in np.linspace(0, len(SEQ) - 1, len(wins))]
@@ -348,11 +348,12 @@ def fig6w(R, sig, ws, fn, dg=0.5):
         a = ax[k, 1]
         if 'pst' in r:
             gp = np.interp(r['pst'], sh['step'], sh['gamma']); nb = 8; b = np.linspace(0, 1, nb + 1); mid = 0.5 * (b[1:] + b[:-1])
-            def prof(idx):
+            def prof(idx, kind=0):
                 A, Z = [], []
                 for i in idx:
-                    n, _, _ = frame_geometry(r['com'][i], r['gyr'][i]); H = r['box'](r['pst'][i])
-                    A.append(np.degrees(np.arccos(np.clip(np.abs(n[:, 2]), 0, 1)))); Z.append((r['com'][i] @ np.linalg.inv(H).T)[:, 2] % 1.0)
+                    n, _, _ = frame_geometry(r['com'][i], r['gyr'][i]); H = r['box'](r['pst'][i]); n = n * np.sign(n[:, 2:3] + 1e-12)
+                    A.append(np.degrees(np.arccos(np.clip(n[:, 2], 0, 1))) if kind == 0 else np.degrees(np.arctan2(-n[:, 0], n[:, 2])))
+                    Z.append((r['com'][i] @ np.linalg.inv(H).T)[:, 2] % 1.0)
                 A, Z = np.concatenate(A), np.concatenate(Z)
                 return [np.mean(A[(Z >= b[q]) & (Z < b[q + 1])]) if ((Z >= b[q]) & (Z < b[q + 1])).any() else np.nan for q in range(nb)]
             a.plot(prof([0]), mid, color='k', lw=LW, zorder=3)
@@ -362,6 +363,15 @@ def fig6w(R, sig, ws, fn, dg=0.5):
                     a.plot(prof(idx), mid, color=c, lw=LW)
         a.axvline(10, color=MUTED, lw=PX, ls=(0, (3, 2)))
         a.set_xlim(0, 90); style(a, 'particle normal to z (layer means)'); a.set_xlabel('angle to z (deg)'); a.set_ylabel('z / Lz')
+        a = ax[k, 2]
+        if 'pst' in r:
+            a.plot(prof([0], 1), mid, color='k', lw=LW, zorder=3)
+            for (g0, g1), c in zip(wins, cols):
+                idx = np.where((gp > g0) & (gp <= g1))[0]
+                if len(idx):
+                    a.plot(prof(idx, 1), mid, color=c, lw=LW)
+        a.axvline(0, color=MUTED, lw=PX); a.axvline(10, color=MUTED, lw=PX, ls=(0, (3, 2)))
+        a.set_xlim(-60, 60); style(a, 'tilt in the XZ plane, signed (layer means)'); a.set_xlabel('angle (deg), + = layer plane rises along +x'); a.set_ylabel('z / Lz')
     head(fig, f'Profiles per strain window of {dg:g}, σn = {sig} MPa (cf. Lin & Hatano 2024, Fig. 6)',
          [(f'{g0:g}–{g1:g}', c, 'line') for (g0, g1), c in zip(wins, cols)] + [('γ 0', 'k', 'line')])
     layout(fig); fig.savefig(fn); plt.close(fig)
