@@ -377,6 +377,57 @@ def fig6w(R, sig, ws, fn, dg=0.5):
     layout(fig); fig.savefig(fn); plt.close(fig)
 
 
+def fig6lin(R, sig, ws, fn, half=0.25, nl=20, na=10):
+    """Lin & Hatano (2024) Fig. 6 as drawn there: one row per folder; left the velocity profile (Vx - Vmin)/(Vmax - Vmin) in nl layers,
+    right the average angle between the particle normals and z in na layers (particle centres; few particles), each at the strains
+    1, 2, 3, ... (mean over +-half of strain around each), strain 0 in black, 10 deg dashed"""
+    ws = [w for w in ws if (w['folder'], sig) in R]
+    if not ws:
+        return
+    TAB = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b', '#e377c2']
+    fig, ax = plt.subplots(len(ws), 2, figsize=(8.4, 3.9 * len(ws) + 0.5), squeeze=False)
+    for k, w in enumerate(ws):
+        r = R[(w['folder'], sig)]; sh = r['sh']; gend = float(sh['gamma'][-1])
+        tg = [t for t in range(1, 11) if t <= gend - 0.1]                       # the last window may be cut at the end of the run
+        a = ax[k, 0]
+        if 'prof' in r:
+            gf = np.interp(r['fst'], sh['step'], sh['gamma'])
+            for t, c in zip(tg, TAB):
+                m = np.abs(gf - t) <= half
+                if not m.any():
+                    continue
+                D = r['prof'][m]; nw, nc = D[:, :, 1], D[:, :, 3]; z = D[0, :, 0]
+                vs = (D[:, :, 2] * nw + D[:, :, 4] * nc).sum(0); ns = (nw + nc).sum(0)
+                b = np.linspace(0, 1, nl + 1); q = np.clip(np.digitize(z, b) - 1, 0, nl - 1)
+                v = np.array([vs[q == i].sum() / max(ns[q == i].sum(), 1e-9) for i in range(nl)]); zm = 0.5 * (b[1:] + b[:-1])
+                v = (v - v.min()) / (v.max() - v.min())
+                a.plot(v, zm, '-o', color=c, lw=1.2, ms=4, label=f'strain={t}' if t == tg[0] else f'{t}')
+        a.plot([0, 1], [0, 1], color='0.6', lw=0.8, zorder=0)
+        a.set_xlim(0, 1); a.set_ylim(0, 1); a.set_xlabel('$(V_x - V_{min})/(V_{max} - V_{min})$'); a.set_ylabel('$Z/Z_{box}$')
+        a.legend(loc='upper left', fontsize=8, frameon=True, framealpha=0.9); a.set_title('Velocity profile' if k == 0 else '', fontsize=12)
+        rate = np.nanmedian(sh['rate']); e = int(np.floor(np.log10(rate)))
+        a.text(-0.42, 0.5, f"{wlab(w)}\n$\\dot{{\\gamma}}$={rate / 10 ** e:.2f}×10$^{{{e}}}$ /s", transform=a.transAxes, ha='center', va='center', fontsize=11)
+        a = ax[k, 1]
+        if 'pst' in r:
+            gp = np.interp(r['pst'], sh['step'], sh['gamma']); b = np.linspace(0, 1, na + 1); zm = 0.5 * (b[1:] + b[:-1])
+            def prof(idx):
+                A, Z = [], []
+                for i in idx:
+                    n, _, _ = frame_geometry(r['com'][i], r['gyr'][i]); H = r['box'](r['pst'][i])
+                    A.append(np.degrees(np.arccos(np.clip(np.abs(n[:, 2]), 0, 1)))); Z.append((r['com'][i] @ np.linalg.inv(H).T)[:, 2] % 1.0)
+                A, Z = np.concatenate(A), np.concatenate(Z)
+                return [np.mean(A[(Z >= b[i]) & (Z < b[i + 1])]) if ((Z >= b[i]) & (Z < b[i + 1])).any() else np.nan for i in range(na)]
+            a.plot(prof([0]), zm, '-o', color='k', lw=1.2, ms=4, label='strain = 0')
+            for t, c in zip(tg, TAB):
+                idx = np.where(np.abs(gp - t) <= half)[0]
+                if len(idx):
+                    a.plot(prof(idx), zm, '-o', color=c, lw=1.2, ms=4, label=f'{t}')
+        a.axvline(10, color='0.4', ls='--', lw=1.2)
+        a.set_xlim(0, 90); a.set_ylim(0, 1); a.set_xlabel('Average angle (°)'); a.set_ylabel('$Z/Z_{box}$')
+        a.legend(loc='upper right', fontsize=8, frameon=True, framealpha=0.9); a.set_title('Orientation profile' if k == 0 else '', fontsize=12)
+    fig.tight_layout(); fig.subplots_adjust(left=0.24); fig.savefig(fn, dpi=200); plt.close(fig)
+
+
 def fig7(R, sigs, ws, cols, fn):
     nw = len(ws)
     fig = plt.figure(figsize=(max(7.2, 2.0 * nw + 0.6), 2.4 * len(sigs) + 2.8 + HEAD))
@@ -558,6 +609,7 @@ def main():
     for name, draw in (('fig3', lambda: [fig3(R, s, ws, cols, o(f'lin_fig3_strain_{s}.png'), f3rows[s]) for s in sigs]),
                     ('fig5', lambda: fig5(R, sigs, ws, cols, o('lin_fig5_rate.png'))),
                     ('fig6', lambda: [fig6(R, s, ws, o(f'lin_fig6_profiles_{s}.png')) for s in sigs]),
+                    ('fig6lin', lambda: [fig6lin(R, s, ws, o(f'lin_fig6_lin_{s}.png')) for s in sigs]),
                     ('fig6w', lambda: [fig6w(R, s, ws, o(f'lin_fig6_windows_{s}.png')) for s in sigs]),
                     ('fig7', lambda: fig7(R, sigs, ws, cols, o('lin_fig7_stacking.png'))),
                     ('fig8', lambda: fig8(R, sigs, ws, cols, o('lin_fig8_healing.png'), hrows)),
