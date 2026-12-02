@@ -1,0 +1,96 @@
+# Interlayer (de)hydration of two Na-montmorillonite edge particles (build_hyd.py) in a water reservoir.
+#   reservoir water: pressure Pf (barostat, iso) and temperature T;  the two particles are pushed together by sigma_eff (effective normal stress):
+#   fix addforce on the layer atoms (no Na) of the upper (-z) and lower (+z) particle, total sigma_eff * footprint area each.
+#   Output: hyd.dat every nprint steps (d001 = z distance of the two layer centres, interlayer water count in a cylinder inside the footprint)
+# lmp -in in.hyd -var T 300 -var Pf 100 -var sig 50 -var data hyd2w.data -var settings hyd2w.settings -var area 2774 -var nlay 2268 ...
+variable T        index 300          # K
+variable Pf       index 100          # MPa, reservoir (pore) water pressure
+variable sig      index 50           # MPa, effective normal stress on the particles
+variable data     index hyd2w.data
+variable settings index hyd2w.settings
+variable area     index 2774         # A2, footprint of one particle (hyd.json)
+variable nlay     index 2268         # layer atoms of one particle (no Na)
+variable tna      index 8            # Na type
+variable tow      index 20           # water O type
+variable cx       index 41.0         # counting cylinder (hyd.json): centre, radius
+variable cy       index 38.3
+variable cz       index 23.2
+variable rcnt     index 20.0
+variable seed     index 12345
+variable miniter  index 2000
+variable neq      index 20000        # steps NPT without load
+variable nrun     index 50000000     # steps with load (normally stopped by tlimit)
+variable tlimit   index 11:00:00
+variable rc       index 12.0
+variable acc      index 1.0e-4
+variable dt       index 1.0
+variable nprint   index 1000
+variable ndump    index 10000
+
+units           real
+atom_style      full
+boundary        p p p
+bond_style      harmonic
+angle_style     harmonic
+pair_style      lj/cut/coul/long ${rc}
+pair_modify     mix arithmetic tail no
+special_bonds   lj/coul 0.0 0.0 0.0
+read_data       ${data}
+include         ${settings}
+kspace_style    pppm ${acc}
+neighbor        2.0 bin
+neigh_modify    delay 0 every 1 check yes
+timestep        ${dt}
+
+group           ow type ${tow}
+group           na type ${tna}
+group           m1 molecule 1
+group           m2 molecule 2
+group           bot subtract m1 na
+group           top subtract m2 na
+group           clay union bot top
+group           out union clay na ow
+
+variable        PfA equal ${Pf}*9.86923                       # atm
+variable        fpa equal ${sig}*${area}*1.43933e-4/${nlay}   # kcal/mol/A per layer atom (1 MPa A2 = 1.43933e-4 kcal/mol/A)
+print           "T ${T} K, Pf ${Pf} MPa, sigma_eff ${sig} MPa: ${fpa} kcal/mol/A on each of ${nlay} atoms per particle"
+
+compute         cb bot com
+compute         ct top com
+variable        d   equal c_ct[3]-c_cb[3]
+variable        dx  equal c_ct[1]-c_cb[1]
+variable        dy  equal c_ct[2]-c_cb[2]
+region          cyl cylinder z ${cx} ${cy} ${rcnt} $(v_cz-5.5) $(v_cz+5.5) units box
+variable        nil equal count(ow,cyl)
+variable        wpuc equal v_nil/(PI*v_rcnt^2/46.5)            # H2O per unit cell O20(OH)4 in the cylinder
+variable        pmpa equal press/9.86923
+variable        tps equal step*dt/1000
+
+thermo_style    custom step temp press vol lz v_d v_nil pe
+thermo          ${nprint}
+thermo_modify   flush yes
+
+minimize        1.0e-4 1.0e-6 ${miniter} $(10*v_miniter)
+reset_timestep  0
+velocity        all create ${T} ${seed} mom yes rot yes dist gaussian
+fix             nptf all npt temp ${T} ${T} 100.0 iso ${PfA} ${PfA} 1000.0
+fix             rec clay recenter INIT INIT INIT shift all
+fix             cpl top spring couple bot 2.0 0.0 0.0 NULL 0.0       # keeps the two particles over each other (x, y only)
+fix             pr all print ${nprint} "$(v_tps:%.3f) $(temp:%.1f) $(v_pmpa:%.1f) $(lz:%.3f) $(v_d:%.3f) $(v_dx:%.2f) $(v_dy:%.2f) ${nil} $(v_wpuc:%.3f) 0" &
+                file hyd.dat screen no title "# t_ps T_K P_MPa Lz_A d001_A dx_A dy_A n_cyl H2O_per_uc load(0/1)"
+dump            dp out custom ${ndump} hyd.dump id mol type x y z
+dump_modify     dp sort id
+restart         200000 hyd.restart.a hyd.restart.b
+run             ${neq}
+
+unfix           pr
+fix             pr all print ${nprint} "$(v_tps:%.3f) $(temp:%.1f) $(v_pmpa:%.1f) $(lz:%.3f) $(v_d:%.3f) $(v_dx:%.2f) $(v_dy:%.2f) ${nil} $(v_wpuc:%.3f) 1" &
+                append hyd.dat screen no
+fix             ft top addforce 0.0 0.0 $(-v_fpa)
+fix             fb bot addforce 0.0 0.0 ${fpa}
+fix_modify      ft virial yes
+fix_modify      fb virial yes
+timer           timeout ${tlimit} every 1000
+run             ${nrun}
+write_data      hyd_final.data nocoeff
+print           "done"
