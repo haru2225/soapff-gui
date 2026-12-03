@@ -36,6 +36,10 @@ for r in runs:
     x = np.loadtxt(os.path.join(r, 'hyd.dat'), comments='#', ndmin=2)
     if len(x) < 5: continue
     load = x[:, 9] > 0.5
+    # invalid after the two particles slid off each other (lateral offset > 6 A or d001 < 9 A): cut there
+    bad = load & ((np.abs(x[:, 5]) > 6) | (np.abs(x[:, 6]) > 6) | (x[:, 4] < 9))
+    cut_t = x[bad, 0][0] if bad.any() else None
+    if cut_t is not None: x = x[x[:, 0] < cut_t]; load = x[:, 9] > 0.5
     t0 = x[load, 0][0] if load.any() else x[-1, 0]
     t = x[:, 0] - t0
     data[(st, T, s)] = (t, x)
@@ -43,17 +47,21 @@ for r in runs:
     if sel.sum() < 3: sel = load
     dm, ds = x[sel, 4].mean(), x[sel, 4].std(); wm = x[sel, 8].mean(); pm = x[sel, 2].mean()
     first = load & (t < 20)
+    k10 = max(1, int(round(10 / np.median(np.diff(x[:, 0])))))
+    dsm = np.convolve(x[:, 4], np.ones(k10) / k10, mode='same')
+    cross = load & (dsm < 13.75) & (t > 5)
+    t_1w = float(t[cross][0]) if cross.any() else np.nan
     rows.append(dict(start=st, T=T, sig=s, t_load_ps=float(t[load].max()) if load.any() else 0.0, d001=dm, d001_sd=ds,
                      h2o_uc=wm, h2o_uc_0=float(x[first, 8].mean()) if first.any() else np.nan, d001_0=float(x[first, 4].mean()) if first.any() else np.nan,
-                     layers_d=layers_from_d(dm), P_MPa=pm, T_md=x[sel, 1].mean()))
+                     layers_d=layers_from_d(dm), P_MPa=pm, T_md=x[sel, 1].mean(), t_2w_1w_ps=t_1w, slid_at_ps=(cut_t - t0) if cut_t is not None else np.nan))
 rows.sort(key=lambda r: (r['start'], r['sig'], r['T']))
-keys = ['start', 'T', 'sig', 't_load_ps', 'd001_0', 'd001', 'd001_sd', 'h2o_uc_0', 'h2o_uc', 'layers_d', 'P_MPa', 'T_md']
+keys = ['start', 'T', 'sig', 't_load_ps', 't_2w_1w_ps', 'slid_at_ps', 'd001_0', 'd001', 'd001_sd', 'h2o_uc_0', 'h2o_uc', 'layers_d', 'P_MPa', 'T_md']
 with open(f'{a.out}_summary.csv', 'w') as f:
     f.write(','.join(keys) + '\n')
     for r in rows: f.write(','.join(f'{r[k]:.3f}' if isinstance(r[k], float) else str(r[k]) for k in keys) + '\n')
 for r in rows:
     print(f"{r['start']} T {r['T']} K  sigma' {r['sig']:5.0f} MPa  load {r['t_load_ps']:7.1f} ps  d001 {r['d001_0']:.2f} -> {r['d001']:.2f} +- {r['d001_sd']:.2f} A"
-          f"  H2O/uc {r['h2o_uc_0']:.2f} -> {r['h2o_uc']:.2f}  layers(d) {r['layers_d']:.2f}  P {r['P_MPa']:.0f} MPa")
+          f"  H2O/uc {r['h2o_uc_0']:.2f} -> {r['h2o_uc']:.2f}  layers(d) {r['layers_d']:.2f}  P {r['P_MPa']:.0f} MPa  2W->1W at {r['t_2w_1w_ps']:.0f} ps  slid {r['slid_at_ps']:.0f} ps")
 
 # ---------------------------------------------------------------- time series
 sigs = sorted(set(k[2] for k in data)); Ts = sorted(set(k[1] for k in data))
