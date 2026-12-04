@@ -180,12 +180,12 @@ KEYS = ['contact_atoms', 'Z_solid', 'hbonds', 'water_between', 'Z_water_only', '
 
 def hold_structure(run, lab, mode):
     fn = os.path.join(run, f'shs_{mode}_{a.sigma}.dump'); cf = os.path.join(a.out, f'shs_hold_{lab}_{mode}.csv')
-    if not os.path.exists(fn): return None
+    if not os.path.exists(fn) and not os.path.exists(cf): return None
     done = {}
     if os.path.exists(cf):
         for r in csvmod.DictReader(open(cf)): done[int(r['step'])] = {k: float(r[k]) for k in KEYS} | {'t_ps': float(r['t_ps'])}
-    types = type_sets(run)
-    for step, H, org, d in frames(fn):
+    types = type_sets(run) if os.path.exists(fn) else None
+    for step, H, org, d in (frames(fn) if types else []):      # no dump here (results copied from another computer): the csv only
         if step in done: continue
         done[step] = structure(d, H, org, types) | {'t_ps': step * 1e-3}
         print(f'  {lab} {mode} t {step * 1e-3:7.1f} ps: ' + '  '.join(f'{k} {done[step][k]:.3g}' for k in KEYS), flush=True)

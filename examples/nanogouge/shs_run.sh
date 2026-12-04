@@ -8,6 +8,9 @@
 #   bash shs_run.sh <run folder> [MPI ranks = all hardware threads]
 # env: SIG=5.6  RATE=<rate of config.env, else 3.16e-6>  GRE=0.2 (strain of a reshear)  TH_NP="10 30 100 300"  TH_NV="10 30 100"
 #      LMP=/usr/bin/lmp  MPIRUN=mpirun  IN=<this folder>/lammps/in.06_shs.   Log: <run folder>/shs.log
+#      A part only (e.g. the work split over two computers): NP_HOLD=0 (no np hold here), T0=0 (no control), RE_NP="10 30" (np reshears
+#      from these restarts only; default TH_NP), NV=0 (no nv hold and reshears), WAIT=1 (wait for each restart to appear, e.g. copied
+#      from the other computer: copy to a temporary name, then mv)
 set -u
 D=${1:?usage: bash shs_run.sh <run folder> [MPI ranks]}
 NP=${2:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}
@@ -16,7 +19,8 @@ IN=${IN:-$HERE/lammps/in.06_shs}
 LMP=${LMP:-$(command -v lmp || command -v lmp_mpi)}; MPIRUN=${MPIRUN:-mpirun}
 SIG=${SIG:-5.6}; GRE=${GRE:-0.2}; TH_NP=${TH_NP:-10 30 100 300}; TH_NV=${TH_NV:-10 30 100}
 cd "$D" || exit 1
-[ -f shear_${SIG}_final.data ] || { echo "$D: no shear_${SIG}_final.data"; exit 1; }
+NP_HOLD=${NP_HOLD:-1}; T0=${T0:-1}; RE_NP=${RE_NP:-$TH_NP}; NV=${NV:-1}; WAIT=${WAIT:-0}
+[ "$NP_HOLD$T0$NV" = "000" ] || [ -f shear_${SIG}_final.data ] || { echo "$D: no shear_${SIG}_final.data"; exit 1; }
 [ -f "$IN" ] && cp "$IN" in.06_shs
 [ -f in.init ] && [ -f in.new ] || cp "$HERE"/lammps/in.init "$HERE"/lammps/in.new . 2>/dev/null
 RATE=${RATE:-$(grep -o -- '-var rate [0-9.eE+-]*' config.env 2>/dev/null | tail -1 | awk '{print $3}')}; RATE=${RATE:-3.16e-6}
@@ -45,10 +49,13 @@ reshear() {   # $1 = tag, $2.. = start options
   rm -f reshear_${tag}_${SIG}.dat reshear_${tag}_${SIG}.dump shsparticles_${tag}_${SIG}.dat
   lmp -var stage reshear -var tag $tag -var rate $RATE -var gre $GRE -var seed $((RANDOM + 1000)) "$@"
 }
-hold np "$TH_NP"
-reshear t0 -var data shear_${SIG}_final.data -var settings gouge.settings -var ramp 0
-for t in $TH_NP; do reshear np_t$t -var resume 1 -var rfile shs_np_${SIG}_t$t.restart; done
-hold nv "$TH_NV"
-for t in $TH_NV; do reshear nv_t$t -var resume 1 -var rfile shs_nv_${SIG}_t$t.restart; done
+waitfor() { [ "$WAIT" = 1 ] || return 0; while [ ! -f "$1" ]; do sleep 60; done; }
+[ "$NP_HOLD" = 1 ] && hold np "$TH_NP"
+[ "$T0" = 1 ] && reshear t0 -var data shear_${SIG}_final.data -var settings gouge.settings -var ramp 0
+for t in $RE_NP; do waitfor shs_np_${SIG}_t$t.restart; reshear np_t$t -var resume 1 -var rfile shs_np_${SIG}_t$t.restart; done
+if [ "$NV" = 1 ]; then
+  hold nv "$TH_NV"
+  for t in $TH_NV; do reshear nv_t$t -var resume 1 -var rfile shs_nv_${SIG}_t$t.restart; done
+fi
 echo "== $(date '+%F %T')  all done" | tee -a shs.log
 date > shs.alldone
