@@ -213,6 +213,34 @@ snapshot) and `fig10_viscosity.png` (τ / shear rate against the shear rate), wi
 figure in `fig6_interfaces.csv`, `fig7_profiles.csv`, `fig8_fig10_points.csv` and `fig9_water.csv` (to plot them again elsewhere). The steady state of
 each rate is the second half of its strain (`--gmin` for phase 0).
 
+## Healing: slide-hold-slide after the shear (`lammps/in.06_shs`, `shs_run.sh`), and a quartz gouge to compare with
+
+From the end of the shear (`shear_<s>_final.data`) the gouge rests, then is sheared again, as the SHS tests of the laboratory:
+
+- **hold**: at constant normal stress (`np`, NPzT as 05: drained) or at constant volume (`nv`, NVT: undrained; Lin & Hatano 2024 sect. 3.3).
+  A restart is written at each hold time (default 10, 30, 100, 300 ps for `np`; 10, 30, 100 ps for `nv`). The dump has every atom, water included, every 5 ps.
+- **reshear**: from each restart at the shear rate, 0.2 of strain, as 04 (flow 1). The control is the reshear without a hold (`t0`).
+- **Healing** is Δμ = (τ_peak − τ_ss)/σn of each reshear; β = dΔμ/dlog10 t_hold.
+
+`bash shs_run.sh <run folder> [ranks]` runs all of it in order and skips what is done; run it in tmux. A hold that stopped on the way continues from its last restart.
+Like `in.all`, a missing edge Si–O–H angle is only a warning (`lost/bond warn`).
+
+**Quartz gouge** (`quartz_grain.py`): the counterpart of the clay particle.
+- An angular, equant α-quartz grain cut by 20 planes, about 4 nm across, with the mass of the clay particle (2334 atoms).
+- Every surface O with one Si is a silanol, in the clay's own types: O `oed` (−0.95) and H `ho` (0.425). The grain is neutral.
+- Same ClayFF, water and `in.all` as the clay. Build it with `build_gouge.py --particle-data quartz_grain.data --particle-settings <clay system.settings> -n 54 --mwmc 0.05 --box-mwmc 3 --aspect 1 --clay-density 2.65`.
+- Then the same chain as `RUN_N54_nro_w0.05` (01, 03, shear to γ 2), and `shs_run.sh`.
+
+`analysis/shs_analyze.py <clay run> <quartz run>` gives Δμ against the hold time and what changes during the hold. These are the candidates for the cause of the healing:
+
+| Candidate | What is measured during the hold |
+|---|---|
+| compaction | thickness Lz |
+| quantity (contact area) | atoms in solid contact (< 3.5 Å) |
+| quality | H-bonds of surface OH between particles |
+| water films | water molecules between two particles |
+| fabric (Lin & Hatano B) | stacked neighbours |
+
 ## Analysis (on the supercomputer `./sifpy` in place of `python3`; any other computer: numpy and matplotlib; `analysis/` in the repository, next to `go.sh` in the pack)
 
 ```

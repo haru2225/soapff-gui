@@ -1,0 +1,96 @@
+# 06: slide-hold-slide after the shear (healing; cf. Lin & Hatano 2024 sect. 3.3 and the SHS tests of the laboratory).
+#   stage hold: from the end of the shear (shear_<s>_final.data) the shear stops and the gouge rests, hmode np = constant normal stress
+#     (NPzT as 05: drained) or nv = constant volume (NVT: undrained); a restart at each hold time th (ps), from which the reshear starts.
+#       lmp -in in.06_shs -var stage hold -var hmode np -var data shear_5.6_final.data -var settings gouge.settings -var sigma 5.6 -var th 10 30 100 300
+#     -> shs_<hmode>_<s>.dat (t, tau, sigma_n, Lz, rho_b, T every 0.5 ps), shs_<hmode>_<s>.dump (all atoms, with the water, every dump_ps),
+#        shsparticles_<hmode>_<s>.<first step>.dat (centre of mass, velocity, gyration tensor, temperature of each particle every part_ps; as particles_*.dat of 04),
+#        shs_<hmode>_<s>_t<th>.restart, shs_<hmode>_<s>.done
+#   stage reshear: the shear again at "rate" for gre of strain, as 04 flow 1 (Lees-Edwards boundaries, Langevin on the deviation from the
+#     linear profile, Nose-Hoover on z at sigma).  From a hold restart the flow profile is added at the start (ramp 1); from the end of the
+#     shear without hold (tag t0, the control) the velocities still carry the flow (ramp 0).
+#       lmp -in in.06_shs -var stage reshear -var resume 1 -var rfile shs_np_5.6_t30.restart -var tag np_t30 -var sigma 5.6 -var rate 3.16e-6
+#       lmp -in in.06_shs -var stage reshear -var data shear_5.6_final.data -var settings gouge.settings -var tag t0 -var ramp 0 -var sigma 5.6 -var rate 3.16e-6
+#     -> reshear_<tag>_<s>.dat (gamma, tau, sigma_n, mu, Lz, rho_b, T every 0.5 ps), reshear_<tag>_<s>.dump (clay every dump_ps),
+#        shsparticles_<tag>_<s>.dat, reshear_<tag>_<s>.done.   Healing = peak - steady shear stress of the reshear (analysis/shs_analyze.py)
+#   Particles = the molecules of the clay group without Na (clay platelets, or quartz grains).
+include in.init
+variable stage index hold
+variable hmode index np             # hold: np constant normal stress, nv constant volume
+variable sigma index 5.6            # MPa
+variable th index 10 30 100 300     # hold: restarts at these hold times (ps)
+variable dump_ps index 5            # ps between frames of the dump
+variable part_ps index 1            # ps between lines of the particle file
+variable rate index 3.16e-6         # reshear: engineering shear rate (1/fs)
+variable gre index 0.2              # reshear: strain
+variable ramp index 1               # reshear: 1 add the flow profile at the start (after a hold), 0 not (t0)
+variable tag index t0               # reshear: name of the outputs
+variable Tdamp index 1000.0         # fs: Langevin damping (reshear)
+variable Pdamp index 10000.0        # fs: barostat damping (reshear)
+variable avn index 500              # steps per output line (mean of 10 samples)
+variable Pn equal ${sigma}*9.86923
+# as in.all: an edge Si-O-H (an angle only in ClayFF, no Si-O bond) whose OH has left its Si is dropped with a warning instead of stopping
+thermo_modify lost error lost/bond warn flush yes
+# a hold continued from its last restart (-var resume 1 -var rfile shs_<hmode>_<s>_t<th>.restart -var th <the times left>) keeps its time
+if "${stage} == reshear" then "reset_timestep 0" elif "${resume} == 0" "reset_timestep 0"
+thermo 1000
+variable dens equal mass(clay)*1.66054/vol
+variable lzv equal lz
+variable tps equal step*v_dt*0.001
+variable isna atom abs(mass-22.98977)<0.01
+group na variable isna
+group part subtract clay na
+compute cpart part chunk/atom molecule nchunk once ids once compress yes
+compute pcom part com/chunk cpart
+compute pvcm part vcm/chunk cpart
+compute pgyr part gyration/chunk cpart tensor
+compute ptmp part temp/chunk cpart temp com yes
+variable npart equal $(round(v_part_ps*1000/v_dt))
+variable ndump equal $(round(v_dump_ps*1000/v_dt))
+variable nextpr equal (floor((step+v_avn-1)/v_avn)+1)*v_avn     # first output line one whole averaging window after the start
+if "${stage} == reshear" then "jump SELF reshear"
+
+# ================= hold =================
+log log.06_hold_${hmode}_${sigma} append
+compute pt all pressure thermo_temp
+variable ss equal -c_pt[5]*0.101325
+variable sn equal c_pt[3]*0.101325
+if "${hmode} == np" then "fix fh all npt temp ${T} ${T} 100.0 z ${Pn} ${Pn} 1000.0" else "fix fh all nvt temp ${T} ${T} 100.0"
+fix av all ave/time $(v_avn/10) 10 ${avn} v_ss v_sn v_lzv v_dens c_thermo_temp
+if "${resume} == 0" then "print '# t(ps) tau(MPa) sigma_n(MPa) Lz(A) rho_b(g/cm3) T(K)   hold ${hmode} at ${sigma} MPa' file shs_${hmode}_${sigma}.dat"
+fix pr all print v_nextpr "$(v_tps:%.3f) $(f_av[1]:%.6g) $(f_av[2]:%.6g) $(f_av[3]:%.6g) $(f_av[4]:%.6g) $(f_av[5]:%.5g)" append shs_${hmode}_${sigma}.dat screen no
+fix fpart part ave/time ${npart} 1 ${npart} c_pcom[1] c_pcom[2] c_pcom[3] c_pvcm[1] c_pvcm[2] c_pvcm[3] c_pgyr[1] c_pgyr[2] c_pgyr[3] c_pgyr[4] c_pgyr[5] c_pgyr[6] c_ptmp[1] mode vector file shsparticles_${hmode}_${sigma}.$(step).dat
+dump dm all custom ${ndump} shs_${hmode}_${sigma}.dump id mol type xu yu zu
+if "${resume} == 1" then "dump_modify dm append yes"
+label hloop
+variable nst equal $(round(v_th*1000/v_dt))
+run ${nst} upto
+write_restart shs_${hmode}_${sigma}_t${th}.restart
+print "hold ${hmode} ${sigma} MPa: ${th} ps" append shs_${hmode}_${sigma}.done
+next th
+jump SELF hloop
+print "DONE hold"
+quit 0
+
+# ================= reshear =================
+label reshear
+log log.06_reshear_${tag}_${sigma} append
+compute tdef all temp/deform
+thermo_modify temp tdef
+compute pt all pressure tdef
+variable ss equal -c_pt[5]*0.101325
+variable sn equal c_pt[3]*0.101325
+variable mu equal v_ss/v_sn
+variable gam equal v_rate*v_dt*step
+fix fs all nph z ${Pn} ${Pn} ${Pdamp} dilate all
+fix_modify fs temp tdef
+fix fl all langevin ${T} ${T} ${Tdamp} ${seed}
+fix_modify fl temp tdef
+fix fd all deform 1 xz erate ${rate} remap v units box
+if "${ramp} == 1" then "velocity all ramp vx 0.0 $(v_rate*lz) z $(zlo) $(zhi) sum yes units box"
+fix av all ave/time $(v_avn/10) 10 ${avn} v_gam v_ss v_sn v_mu v_lzv v_dens c_tdef
+print "# gamma tau(MPa) sigma_n(MPa) mu Lz(A) rho_b(g/cm3) T(K)   reshear ${tag} at ${sigma} MPa, rate $(v_rate*1e15:%.4g) /s" file reshear_${tag}_${sigma}.dat
+fix pr all print v_nextpr "$(f_av[1]:%.5f) $(f_av[2]:%.6g) $(f_av[3]:%.6g) $(f_av[4]:%.6g) $(f_av[5]:%.6g) $(f_av[6]:%.6g) $(f_av[7]:%.5g)" append reshear_${tag}_${sigma}.dat screen no
+fix fpart part ave/time ${npart} 1 ${npart} c_pcom[1] c_pcom[2] c_pcom[3] c_pvcm[1] c_pvcm[2] c_pvcm[3] c_pgyr[1] c_pgyr[2] c_pgyr[3] c_pgyr[4] c_pgyr[5] c_pgyr[6] c_ptmp[1] mode vector file shsparticles_${tag}_${sigma}.dat
+dump dm clay custom ${ndump} reshear_${tag}_${sigma}.dump id mol type xu yu zu
+run $(round(v_gre/(v_rate*v_dt)))
+print "reshear ${tag} ${sigma} MPa: strain ${gre} done" file reshear_${tag}_${sigma}.done
