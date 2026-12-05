@@ -17,7 +17,7 @@ The hold (<name>.hold.dat, <name>.hold.dump every 5 ps): relaxation of the sprin
   water, Na+     water molecules / Na+ within 3.5 A of both bodies (bridging) and water within 6 A of both (confined film)
   registry       smectite: distance along x of the slider from the nearest ideally stacked position (the stack the model starts from)
   wear           silica: silanol groups that have left their Si (Si-O > 2.2 A; needs <name>.data), also along the slide (<name>.slide.dump)
-Outputs (-o): contact_summary.csv, contact_hold_<name>.csv, fig_contact_reslide.png, fig_contact_healing.png, fig_contact_hold.png
+Outputs (-o): contact_summary.csv, contact_hold_<name>.csv, contact_silanols_<name>.csv (silica, slide), fig_contact_reslide.png, fig_contact_healing.png, fig_contact_hold.png
 Without the dump (results copied from another computer) the contact_hold_<name>.csv already in -o is used for the figures.
 """
 import argparse, csv, glob, json, os
@@ -161,7 +161,7 @@ def one_system(folder, name, args, out):
         w = [(step * args.dt / 1000.0 * args.vel, detached(A, meta, sil)) for step, A in frames(p('slide.dump'))]
         if w:
             S['wear'] = np.array(w, float)
-            np.savetxt(os.path.join(out, 'contact_wear_%s.csv' % name), S['wear'], delimiter=',', header='slide_A,silanols_detached', comments='', fmt='%.4g')
+            np.savetxt(os.path.join(out, 'contact_silanols_%s.csv' % name), S['wear'], delimiter=',', header='slide_A,silanols_detached', comments='', fmt='%.4g')
     if not args.no_struct and os.path.isfile(p('hold.dump')):
         rows = []
         for step, A in frames(p('hold.dump')):
