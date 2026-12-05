@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """Healing of the nano-contacts of in.contact / contact_run.sh (slide - hold - reslide of one slider on a flat substrate).
-  python3 contact_analyze.py <run folder> [<run folder> ...] [-o figs_contact] [--no-struct] [--rc 3.5] [--dpeak 5]
+  python3 contact_analyze.py <run folder> [<run folder> ...] [-o figs_contact] [--no-struct] [--rc 3.5] [--dpeak 5.2]
 Every <name>.json of a folder that has <name>.slide.dat is one system.  A run that is still going is analysed as far as it has come.
 
 Forces (<name>.<stage>.dat, one row per 0.1 ps: step, spring end, slider x, slider z, spring force, ...):
-  steady force   mean spring force of the second half of the slide and of the reslide without hold (the control, tag t0)
-  peak           largest spring force (0.5 ps running mean) in the first --dpeak A of a reslide
-  dF = peak - steady force, for the control and for every hold time: healing = dF grows with the hold time and is above the control
+  steady force   mean spring force of the slide beyond 5 A and of the reslide without hold (the control, tag t0)
+  steady peak    the contact slides by stick-slip (smectite: one slip per lattice period, 5.16 A), so a reslide has a force peak with or
+                 without a hold.  The reference is therefore the largest force (0.5 ps running mean) of every --dpeak A long piece of
+                 steady sliding: its mean is the steady peak, its standard deviation the noise of one peak
+  peak           largest force in the first --dpeak A of a reslide
+  dF = peak - steady peak: healing = dF above the noise and growing with the hold time
   rate           slope of dF against log10(hold time), in nN and divided by the load (the counterpart of beta of d_mu = beta log10 t)
 The hold (<name>.hold.dat, <name>.hold.dump every 5 ps): relaxation of the spring force, sinking of the slider, and from the dump
   contact atoms  slider atoms with a substrate atom within --rc A, and the area of the 2 A x 2 A cells they cover
   H-bonds        H of one body within 2.45 A of an O of the other body
   water, Na+     water molecules / Na+ within 3.5 A of both bodies (bridging) and water within 6 A of both (confined film)
   registry       smectite: distance along x of the slider from the nearest ideally stacked position (the stack the model starts from)
+  wear           silica: silanol groups that have left their Si (Si-O > 2.2 A; needs <name>.data), also along the slide (<name>.slide.dump)
 Outputs (-o): contact_summary.csv, contact_hold_<name>.csv, fig_contact_reslide.png, fig_contact_healing.png, fig_contact_hold.png
 Without the dump (results copied from another computer) the contact_hold_<name>.csv already in -o is used for the figures.
 """
@@ -42,6 +46,32 @@ def disp(d):
     """Displacement of the spring end since the start of the stage (rows are means over the output interval)."""
     xs = d['xs']; h = (xs[1] - xs[0]) / 2 if len(xs) > 1 else 0.0
     return xs - xs[0] + h
+
+
+def window_maxima(d, f, w, lo=0.0):
+    """Largest force of every piece of length w (pieces start every w/4)."""
+    out = []
+    while lo + w <= d.max() + 1e-6:
+        m = (d >= lo) & (d < lo + w)
+        if m.sum() > 5: out.append(float(f[m].max()))
+        lo += w / 4
+    return out
+
+
+def silanols(fn):
+    """(Si, O) of the Si-O-H angles (type 1) of a silica model, 0-based."""
+    out = []; sec = None
+    for l in open(fn):
+        t = l.split()
+        if len(t) and t[0] in ('Atoms', 'Velocities', 'Bonds', 'Angles', 'Masses'): sec = t[0]; continue
+        if sec == 'Angles' and len(t) == 5 and t[1] == '1': out.append((int(t[2]) - 1, int(t[3]) - 1))
+    return np.array(out, int)
+
+
+def detached(A, meta, sil):
+    L = np.array(meta['box'][:2]); X = A[:, 3:6]
+    v = X[sil[:, 0]] - X[sil[:, 1]]; v[:, :2] -= L * np.round(v[:, :2] / L)
+    return int((np.linalg.norm(v, axis=1) > 2.2).sum())
 
 
 def frames(fn):
@@ -95,11 +125,12 @@ def one_system(folder, name, args, out):
     if sl is None: return None
     S['slide'] = sl; ld = read_dat(p('load.dat'))
     S['x_ideal'] = ld['xt'][-1] if ld is not None else sl['xt'][0]; S['z_load'] = ld['zt'][-50:].mean() if ld is not None else sl['zt'][0]
-    d = disp(sl); steady = [sl['fs'][d > 0.5 * d.max()]] if d.max() > 12 else []
+    d = disp(sl); steady = [sl['fs'][d > 5.0]] if d.max() > 10 else []; wm = window_maxima(d, smooth(sl['fs']), args.dpeak, 5.0)
     t0 = read_dat(p('reslide_t0.dat'))
-    if t0 is not None: steady.append(t0['fs'])
+    if t0 is not None: steady.append(t0['fs']); wm += window_maxima(disp(t0), smooth(t0['fs']), args.dpeak)
     S['f_ss'] = float(np.concatenate(steady).mean()) if steady else np.nan
-    S['noise'] = float(np.concatenate([smooth(s) for s in steady]).std()) if steady else np.nan
+    S['peak_ss'] = float(np.mean(wm)) if wm else np.nan; S['noise'] = float(np.std(wm)) if len(wm) > 1 else np.nan
+    S['slide_d'] = d; S['slide_f'] = smooth(sl['fs'])
     fn_load = args.fn
     for fn in sorted(glob.glob(p('reslide_*.dat'))):
         tag = fn[len(p('reslide_')):-4]; r = read_dat(fn)
@@ -108,8 +139,8 @@ def one_system(folder, name, args, out):
         th = 0.0 if tag == 't0' else float(tag[1:])
         row = dict(system=S['label'], name=name, tag=tag, t_hold_ps=th, complete=int(os.path.isfile(p('reslide_%s.done' % tag))), d_max_A=round(float(dd.max()), 2),
                    F_start_nN=round(float(r['fs'][0]), 3), F_peak_nN=round(float(f[m][i]), 3), d_peak_A=round(float(dd[m][i]), 2),
-                   F_steady_nN=round(S['f_ss'], 3), noise_nN=round(S['noise'], 3), dF_nN=round(float(f[m][i]) - S['f_ss'], 3),
-                   d_mu=round((float(f[m][i]) - S['f_ss']) / fn_load, 4), mu_steady=round(S['f_ss'] / fn_load, 4))
+                   F_steady_nN=round(S['f_ss'], 3), steady_peak_nN=round(S['peak_ss'], 3), noise_nN=round(S['noise'], 3),
+                   dF_nN=round(float(f[m][i]) - S['peak_ss'], 3), d_mu=round((float(f[m][i]) - S['peak_ss']) / fn_load, 4), mu_steady=round(S['f_ss'] / fn_load, 4))
         S['runs'][tag] = dict(d=dd, f=f, th=th, row=row); S['rows'].append(row)
     S['rows'].sort(key=lambda r: r['t_hold_ps'])
     held = [r for r in S['rows'] if r['t_hold_ps'] > 0]
@@ -125,10 +156,18 @@ def one_system(folder, name, args, out):
             a = meta['a']; H['registry_A'] = np.abs(np.mod(h['xt'] - S['x_ideal'] + a / 2, a) - a / 2)
         S['hold'] = H
         np.savetxt(os.path.join(out, 'contact_holdforce_%s.csv' % name), np.c_[[H[k] for k in H]].T, delimiter=',', header=','.join(H), comments='', fmt='%.5g')
+    sil = silanols(p('data')) if kind == 'silica' and os.path.isfile(p('data')) else None
+    if sil is not None and not args.no_struct and os.path.isfile(p('slide.dump')):
+        w = [(step * args.dt / 1000.0 * args.vel, detached(A, meta, sil)) for step, A in frames(p('slide.dump'))]
+        if w:
+            S['wear'] = np.array(w, float)
+            np.savetxt(os.path.join(out, 'contact_wear_%s.csv' % name), S['wear'], delimiter=',', header='slide_A,silanols_detached', comments='', fmt='%.4g')
     if not args.no_struct and os.path.isfile(p('hold.dump')):
         rows = []
         for step, A in frames(p('hold.dump')):
-            r = dict(t_ps=step * args.dt / 1000.0); r.update(structure(A, meta, args.rc)); rows.append(r)
+            r = dict(t_ps=step * args.dt / 1000.0); r.update(structure(A, meta, args.rc))
+            if sil is not None: r['silanols_detached'] = detached(A, meta, sil)
+            rows.append(r)
         if rows:
             with open(hcsv, 'w', newline='') as f:
                 w = csv.DictWriter(f, fieldnames=list(rows[0])); w.writeheader(); w.writerows(rows)
@@ -163,13 +202,18 @@ def figures(SS, out, args):
             r = S['runs']['t0']; ax.plot(r['d'], r['f'], color=MUTE, lw=1.6, label='no hold')
         for k, r in enumerate(held):
             ax.plot(r['d'], r['f'], color=RAMP[S['kind']][min(k, 3)], lw=1.8, label='%g ps' % r['th'])
-        if np.isfinite(S['f_ss']): ax.axhline(S['f_ss'], color=INK, lw=1.0, ls=(0, (2, 2)))
-        ax.set_xlabel('Spring-end displacement since the restart (Å)'); ax.set_ylabel('Spring force (nN)'); ax.legend(frameon=False, fontsize=10, title='hold', title_fontsize=10)
+        if np.isfinite(S['peak_ss']):
+            ax.axhspan(S['peak_ss'] - (S['noise'] if np.isfinite(S['noise']) else 0), S['peak_ss'] + (S['noise'] if np.isfinite(S['noise']) else 0), color=GRID, lw=0, alpha=0.7)
+            ax.axhline(S['peak_ss'], color=INK, lw=1.0, ls=(0, (2, 2)))
+        ax.axvline(args.dpeak, color=MUTE, lw=0.8, ls=(0, (1, 3)))
+        ax.set_xlabel('Spring-end displacement since the restart (Å)'); ax.set_ylabel('Spring force (nN)')
+        if ax.get_legend_handles_labels()[0]: ax.legend(frameon=False, fontsize=10, title='hold', title_fontsize=10)
     for ax in axs.ravel()[n:]: ax.axis('off')
-    fig.suptitle('Reslide after the hold (dotted: steady sliding force)', x=0.01, ha='left', fontsize=14, fontweight='bold'); fig.tight_layout()
+    fig.suptitle('Reslide after the hold (dotted line and band: peak of steady sliding ± its scatter; the peak is taken left of the vertical line)', x=0.01, ha='left', fontsize=13, fontweight='bold'); fig.tight_layout()
     fig.savefig(os.path.join(out, 'fig_contact_reslide.png'), facecolor='white'); plt.close(fig)
     # healing
-    fig, ax = plt.subplots(figsize=(7.4, 4.8), dpi=160); style(ax, 'Peak force above steady sliding, ΔF$_s$ (nN)', logx=True)
+    fig, ax = plt.subplots(figsize=(7.4, 4.8), dpi=160); style(ax, 'Peak force after the hold minus the peak of steady sliding, ΔF$_s$ (nN)', logx=True)
+    ax.axhline(0, color=INK, lw=0.9)
     tmin = 6.0
     for S in SS:
         held = [r for r in S['rows'] if r['t_hold_ps'] > 0]; st = lstyle(S)
@@ -211,7 +255,8 @@ def figures(SS, out, args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('folders', nargs='+'); ap.add_argument('-o', default='figs_contact')
-    ap.add_argument('--no-struct', action='store_true'); ap.add_argument('--rc', type=float, default=3.5); ap.add_argument('--dpeak', type=float, default=5.0)
+    ap.add_argument('--no-struct', action='store_true'); ap.add_argument('--rc', type=float, default=3.5); ap.add_argument('--dpeak', type=float, default=5.2)
+    ap.add_argument('--vel', type=float, default=0.1, help='sliding speed, A/ps')
     ap.add_argument('--fn', type=float, default=5.0, help='normal load, nN'); ap.add_argument('--dt', type=float, default=1.0, help='time step, fs')
     ap.add_argument('--no-figs', action='store_true')
     args = ap.parse_args(); os.makedirs(args.o, exist_ok=True)
@@ -227,8 +272,9 @@ def main():
         with open(os.path.join(args.o, 'contact_summary.csv'), 'w', newline='') as f:
             w = csv.DictWriter(f, fieldnames=list(rows[0])); w.writeheader(); w.writerows(rows)
     for S in SS:
-        print('%-22s steady %.2f nN (mu %.2f), noise %.2f nN' % (S['label'], S['f_ss'], S['f_ss'] / args.fn, S['noise'])
+        print('%-22s steady force %.2f nN (mu %.2f); steady peak %.2f +- %.2f nN' % (S['label'], S['f_ss'], S['f_ss'] / args.fn, S['peak_ss'], S['noise'])
               + ('; rate %+.3f nN per decade (%+.3f in mu)' % (S['rate_nN'], S['rate_mu']) if 'rate_nN' in S else ''))
+        if 'wear' in S: print('   silanols detached: %d at the start of the slide, %d after %.0f A' % (S['wear'][0, 1], S['wear'][-1, 1], S['wear'][-1, 0]))
         for r in S['rows']: print('   %-5s hold %5g ps: start %6.2f  peak %6.2f at %4.1f A  dF %+6.2f nN%s' % (r['tag'], r['t_hold_ps'], r['F_start_nN'], r['F_peak_nN'], r['d_peak_A'], r['dF_nN'], '' if r['complete'] else '  (running)'))
     if SS and not args.no_figs: figures(SS, args.o, args)
 

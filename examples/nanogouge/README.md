@@ -263,9 +263,13 @@ python3 analysis/contact_analyze.py <run folder> [<run folder> ...] -o figs_cont
   centres), ClayFF. In water the contact starts with an 8 Å water film that the load squeezes.
 - Defaults: load 5 nN, spring 200 N/m, 10 m/s, 300 K (`FN`, `KSPRING`, `VEL`, `TH`, `TLOAD` of `contact_run.sh`). Each stage is skipped when its `.done`
   file is there.
-- `contact_analyze.py`: peak of the spring force of each reslide above the steady sliding force (ΔF_s) against the hold time, with the reslide without
-  hold as the control; during the hold the relaxation of the force, the height of the slider, atoms in contact, H-bonds and water between slider and
-  substrate, and for smectite the distance from the ideal stacking. `render_contact.py` draws a model or a dump frame with OVITO.
+- `contact_analyze.py`: the contact slides by stick-slip (dry smectite: one slip per lattice period, peaks of ~15 nN at a mean force of ~3.5 nN), so
+  a reslide has a force peak with or without a hold. ΔF_s is therefore the peak of the first 5.2 Å after the hold minus the mean peak of equally long
+  pieces of steady sliding (slide + the reslide without hold), whose scatter is the noise. During the hold: relaxation of the force, height of the
+  slider, atoms in contact, H-bonds and water between slider and substrate, for smectite the distance from the ideal stacking, for silica the
+  silanol groups that left their Si (wear). `render_contact.py` draws a model or a dump frame with OVITO.
+- Sliding silica wears: silanol groups leave their Si and are carried along (BKS lets the Si–O contact break). `in.contact` therefore has
+  `thermo_modify lost/bond ignore`: the Si–O–H angle of such a group is left out once its atoms are too far apart, instead of stopping the run.
 - Neither force field can form a Si–O–Si bond across the contact: what is seen is the physical part of the healing (area, H-bonds, water film, stacking).
 
 ## Analysis (on the supercomputer `./sifpy` in place of `python3`; any other computer: numpy and matplotlib; `analysis/` in the repository, next to `go.sh` in the pack)

@@ -62,7 +62,9 @@ if "${nrun} > 0" then "variable nd equal v_ntest" "variable navg equal ceil(v_nt
 
 compute tmob mobile temp
 thermo_style custom step temp c_tmob pe press spcpu
-thermo_modify lost error flush yes
+# sliding silica wears: a silanol group can leave its Si (BKS lets the Si-O contact break) and be carried away, so the atoms of its
+# Si-O-H angle get too far apart for the angle list; that angle is then left out instead of stopping the run
+thermo_modify lost error lost/bond ignore flush yes
 thermo 1000
 
 fix fheld held setforce 0.0 0.0 0.0
