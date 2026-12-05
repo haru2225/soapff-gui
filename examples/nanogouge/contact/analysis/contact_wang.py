@@ -14,7 +14,7 @@ For each contact, from <name>.<stage>.dat (spring force every 0.1 ps) and <name>
   profiles      number density against the height above the substrate surface (mean z of its top O), under the slider (contact) and
                 away from it (open): slider atoms, Na+, water O.
   water RDF     O-O of water within 1 nm of the substrate surface vs water farther away (wet systems).
-Outputs (-o): wang_summary.csv, wang_frames_<name>.csv, wang_profile_<name>.csv, fig_wang_<name>.png
+Outputs (-o): wang_summary.csv (one row per system; rows of systems not analysed this time are kept), wang_frames_<name>.csv, wang_profile_<name>.csv, fig_wang_<name>.png
 """
 import argparse, csv, json, math, os, sys
 import numpy as np
@@ -271,6 +271,9 @@ for nm in names:
         nm, o['mu_apparent'], o['F_mean_nN'], o['F_sd_nN'], o['r_min_OO'], ', '.join('%.2f A %.2f' % (r, o['A_%.2f_nm2' % r]) for r in R['rlist']), o['hb_across'],
         ('; Hertz %.2f nm2 -> r %.2f A' % (o['A_hertz_nm2'], o['r_hertz'])) if 'A_hertz_nm2' in o else '', ('; overlap %.1f nm2' % o['overlap_nm2']) if 'overlap_nm2' in o else '',
         ('; F-A r %.2f, %.2f nN/nm2' % (o['corr_F_A'], o['dF_dA_nN_per_nm2'])) if 'corr_F_A' in o else ''))
+fs = os.path.join(a.o, 'wang_summary.csv')     # rows of other systems analysed before are kept (a row is replaced when its name is analysed again)
+if os.path.isfile(fs):
+    done = {o['name'] for o in summ}; summ = [r for r in csv.DictReader(open(fs)) if r.get('name') not in done] + summ
 keys = sorted({k for o in summ for k in o}, key=lambda k: (k not in ('name', 'system', 'wet'), k))
-with open(os.path.join(a.o, 'wang_summary.csv'), 'w', newline='') as f:
+with open(fs, 'w', newline='') as f:
     w = csv.writer(f); w.writerow(keys); [w.writerow([o.get(k, '') for k in keys]) for o in summ]
