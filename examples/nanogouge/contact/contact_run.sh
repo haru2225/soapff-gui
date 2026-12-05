@@ -1,0 +1,33 @@
+#!/bin/bash
+# Slide-hold-slide of the nano-contacts of build_contact.py (in.contact), one after the other, on a PC without PBS.  Run it in tmux:
+#   tmux new -s contact 'bash contact_run.sh "silica_wet smectite_wet" 16; bash'
+#   bash contact_run.sh "<names: <name>.data, .settings in this folder>" [MPI ranks = all hardware threads]
+# Each stage is skipped when its .done file is there, so it can be started again.  Log: <name>.log
+# env: FN=5 (nN)  VEL=0.1 (A/ps)  KSPRING=200 (N/m)  DSLIDE=20  DRE=10 (A)  TLOAD=100  TH="10 30 100 300" (ps)  LMP  MPIRUN  NRUN (test: steps per run)
+set -u
+NAMES=${1:?usage: bash contact_run.sh "<names>" [MPI ranks]}
+NP=${2:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}
+HERE=$(cd "$(dirname "$0")" && pwd)
+LMP=${LMP:-$(command -v lmp || command -v lmp_mpi)}; MPIRUN=${MPIRUN:-mpirun}
+FN=${FN:-5}; VEL=${VEL:-0.1}; KSPRING=${KSPRING:-200}; DSLIDE=${DSLIDE:-20}; DRE=${DRE:-10}; TH=${TH:-10 30 100 300}; NRUN=${NRUN:-0}; TLOAD=${TLOAD:-100}
+MPIOPT="--bind-to none"; $MPIRUN --version 2>&1 | grep -qi "open mpi" && MPIOPT="$MPIOPT --use-hwthread-cpus --oversubscribe"
+[ -f in.contact ] || cp "$HERE/in.contact" .
+for N in $NAMES; do
+  [ -f $N.data ] || { echo "no $N.data"; continue; }
+  lmp() {   # $1 = file whose presence says the stage is done, $2.. = options
+    local done=$1; shift
+    [ -f "$done" ] && return 0
+    echo "== $(date '+%F %T')  $N $*" | tee -a $N.log
+    $MPIRUN $MPIOPT -np $NP $LMP -in in.contact -var name $N -var fn $FN -var vel $VEL -var kspring $KSPRING -var dslide $DSLIDE -var dre $DRE -var tload $TLOAD \
+      -var nrun $NRUN -log $N.lammps.log "$@" >> $N.log 2>&1 || { echo "LAMMPS failed: $(grep -h ERROR $N.log | tail -2 | tr '\n' ' ')" | tee -a $N.log; return 1; }
+  }
+  last=${TH##* }
+  lmp $N.equil.done -var stage equil &&
+  lmp $N.load.done -var stage load -var rfile $N.equil.restart &&
+  lmp $N.slide.done -var stage slide -var rfile $N.load.restart &&
+  lmp $N.reslide_t0.done -var stage reslide -var tag t0 -var rfile $N.slide.restart &&
+  { grep -q "hold $last ps" $N.hold.done 2>/dev/null || { rm -f $N.hold.done; lmp $N.hold.alldone -var stage hold -var rfile $N.slide.restart -var th $TH; }; } &&
+  for t in $TH; do lmp $N.reslide_h$t.done -var stage reslide -var tag h$t -var rfile $N.hold_t$t.restart || break; done
+  echo "== $(date '+%F %T')  $N finished" | tee -a $N.log
+done
+date > contact_run.alldone

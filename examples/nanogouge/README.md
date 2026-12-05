@@ -241,6 +241,33 @@ Like `in.all`, a missing edge Si–O–H angle is only a warning (`lost/bond war
 | water films | water molecules between two particles |
 | fabric (Lin & Hatano B) | stacked neighbours |
 
+## Healing of one nano-contact: `contact/` (silica glass and smectite, dry and in water)
+
+In the gouge the stress noise (~3 MPa) hides the healing, so the same slide-hold-slide is done on one contact, in the geometry of Wang, Meng et al.
+(arXiv:2603.16921): a slider on a flat substrate, x and y periodic. The top of the slider is rigid, carries the load and is pulled along x by a spring
+whose other end moves at a constant speed; stopping that end is the hold. Four systems: silica glass on silica glass and smectite on smectite, each dry
+and in water.
+
+```
+lmp -in in.glass -var lx 103.3 -var ly 89.6 -var lz 30 -var seed 1      # BKS glass by melt and quench -> glass.data (one for the substrate, one for the cap)
+python3 build_contact.py --system silica   --water 0 --glass-sub glass_sub/glass.data --glass-cap glass_cap/glass.data -o silica_dry      (--water 1: silica_wet)
+python3 build_contact.py --system smectite --water 0 --particle particle.data --particle-settings particle.settings -o smectite_dry      (--water 1: smectite_wet)
+tmux new -s contact 'bash contact_run.sh "silica_dry silica_wet" 16; bash'      # equil, load, slide 20 A, reslide without hold, hold 10/30/100/300 ps, reslides
+python3 analysis/contact_analyze.py <run folder> [<run folder> ...] -o figs_contact
+```
+
+- **Silica**: spherical cap (R 36 Å, 25 Å high) on a 22 Å slab, both cut from BKS glass (+ the 30-6 term of Saika-Voivod et al.), surfaces ended by
+  silanols (dry and wet alike). Water is flexible SPC; water–glass is Coulomb + the Lennard-Jones terms of ClayFF, and the silanol O carries the ClayFF
+  O–O term on top of BKS (without it two H-bonded silanols collapse). These cross terms are an assumption.
+- **Smectite**: two edge-bearing particles stacked on two periodic layers, all in the ideal stacking (six-rings of facing surfaces aligned, Na⁺ at the ring
+  centres), ClayFF. In water the contact starts with an 8 Å water film that the load squeezes.
+- Defaults: load 5 nN, spring 200 N/m, 10 m/s, 300 K (`FN`, `KSPRING`, `VEL`, `TH`, `TLOAD` of `contact_run.sh`). Each stage is skipped when its `.done`
+  file is there.
+- `contact_analyze.py`: peak of the spring force of each reslide above the steady sliding force (ΔF_s) against the hold time, with the reslide without
+  hold as the control; during the hold the relaxation of the force, the height of the slider, atoms in contact, H-bonds and water between slider and
+  substrate, and for smectite the distance from the ideal stacking. `render_contact.py` draws a model or a dump frame with OVITO.
+- Neither force field can form a Si–O–Si bond across the contact: what is seen is the physical part of the healing (area, H-bonds, water film, stacking).
+
 ## Analysis (on the supercomputer `./sifpy` in place of `python3`; any other computer: numpy and matplotlib; `analysis/` in the repository, next to `go.sh` in the pack)
 
 ```

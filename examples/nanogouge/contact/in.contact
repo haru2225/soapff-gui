@@ -1,0 +1,146 @@
+# Slide-hold-slide of one nano-contact made by build_contact.py: a slider on a flat substrate, x and y periodic, z not.
+#   molecule 1 held, 2 thermostat layer, 5 rigid part of the slider: loaded by fn (nN, -z) and pulled along x by a spring (kspring, N/m)
+#   whose other end moves at vel (A/ps); everything else moves freely (after Wang, Meng et al., arXiv:2603.16921: 200 N/m, 0.1 A/ps).
+# Stages (-var stage), each from the restart of the one before (-var rfile), all outputs named <name>.<stage>...:
+#   equil    minimisation, tequil ps at T; the slider does not move yet                           <- <name>.data
+#   load     the load is put on (the slider moves along z only, damped), tload ps
+#   slide    the spring pulls: dslide A at vel                                                    -> <name>.xs (where the spring end stopped)
+#   hold     the spring end stays where it stopped (the shear force relaxes), restarts at -var th "10 30 100 300" (ps)
+#   reslide  the spring end moves on from where it stopped: dre A.  -var tag: name of the output (t0 = from the slide restart, no hold)
+# Outputs every avn steps (means): <name>.<stage>.dat = step, spring end x, slider x, slider z (A), spring force, force of the contact on
+# the rigid part along x and z (nN), T of the moving atoms (K);  <name>.<stage>.dump every dump_ps: id mol type x y z of all atoms.
+variable name index contact
+variable stage index equil
+variable rfile index none
+variable tag index t0
+variable T index 300.0
+variable fn index 5.0           # normal load, nN
+variable kspring index 200.0    # N/m
+variable vel index 0.1          # A/ps
+variable dslide index 20.0      # A
+variable dre index 10.0         # A
+variable tequil index 50.0      # ps
+variable tload index 100.0      # ps
+variable th index 10 30 100 300
+variable seed index 12345
+variable dt index 1.0           # fs
+variable acc index 1.0e-4
+variable avn index 100
+variable dump_ps index 5.0
+variable nrun index 0           # > 0: a test, every run is nrun steps
+variable slab index 2.5         # the box of build_contact.py already has 20 A of empty space: with 2.5 the empty space is > 2 x the filled one
+
+units real
+atom_style full
+boundary p p f
+bond_style harmonic
+angle_style harmonic
+special_bonds lj/coul 0.0 0.0 0.0
+processors * * 1
+if "${stage} == equil" then "read_data ${name}.data" else "read_restart ${rfile}"
+include ${name}.settings
+kspace_style pppm ${acc}
+kspace_modify slab ${slab}
+neighbor 2.0 bin
+neigh_modify delay 0 every 1 check yes
+timestep ${dt}
+reset_timestep 0
+
+group held molecule 1
+group therm molecule 2
+group top molecule 5
+group mobile subtract all held top
+group free subtract mobile therm
+variable ntop equal count(top)
+variable seed2 equal v_seed+7919
+variable out string ${name}.${stage}
+if "${stage} == reslide" then "variable out string ${name}.reslide_${tag}"
+variable nd equal round(v_dump_ps*1000/v_dt)
+variable navg equal v_avn
+variable ntest equal v_nrun
+if "${nrun} > 0" then "variable nd equal v_ntest" "variable navg equal ceil(v_ntest/10)"
+
+compute tmob mobile temp
+thermo_style custom step temp c_tmob pe press spcpu
+thermo_modify lost error flush yes
+thermo 1000
+
+fix fheld held setforce 0.0 0.0 0.0
+velocity held set 0.0 0.0 0.0
+fix wz mobile wall/reflect zlo EDGE zhi EDGE
+fix nve mobile nve
+fix lth therm langevin ${T} ${T} 500.0 ${seed}
+
+# ------------------------------------------------------------------ equil
+if "${stage} != equil" then "jump SELF notequil"
+fix ftop top setforce 0.0 0.0 0.0
+velocity top set 0.0 0.0 0.0
+min_style cg
+minimize 1.0e-8 1.0 1000 10000
+reset_timestep 0
+velocity mobile create ${T} ${seed} dist gaussian
+fix lfr free langevin ${T} ${T} 200.0 ${seed2}
+dump d all custom ${nd} ${out}.dump id mol type x y z
+dump_modify d sort id
+variable n equal round(v_tequil*1000/v_dt)
+if "${nrun} > 0" then "variable n equal v_ntest"
+run ${n}
+jump SELF finish
+label notequil
+
+# ------------------------------------------------------------------ the loaded slider (load, slide, hold, reslide)
+variable fz0 equal -v_fn*14.39326/v_ntop            # kcal/mol/A on each atom of the rigid part (1 nN = 14.39326 kcal/mol/A)
+variable ks equal v_kspring*1.439326                 # kcal/mol/A2
+variable mtop equal mass(top)
+variable xt equal xcm(top,x)
+variable zt equal xcm(top,z)
+if "${stage} == load" then &
+  "variable fxat equal 0.0" &
+  "variable fsx equal 0.0" &
+  "variable xs equal xcm(top,x)" &
+  "variable fzat equal v_fz0-v_mtop/500.0*2390.057*vcm(top,z)/v_ntop" &
+  "fix rig top rigid single force 1 off off on torque 1 off off off" &
+  "fix lfr free langevin ${T} ${T} 500.0 ${seed2}"
+if "${stage} == load" then "jump SELF driven"
+# slide: the spring starts unstretched; hold and reslide: its end is where the slide left it
+if "${stage} == slide" then "variable xs0 equal $(xcm(top,x))" else "include ${name}.xs"
+variable v equal v_vel*0.001
+if "${stage} == hold" then "variable v equal 0.0"
+variable xs equal v_xs0+v_v*dt*step
+variable fsx equal -v_ks*(xcm(top,x)-v_xs)
+variable fxat equal v_fsx/v_ntop
+variable fzat equal v_fz0
+fix rig top rigid single force 1 on off on torque 1 off off off
+# the moving atoms are thermostatted along y only (not along the sliding direction or the load)
+compute tyf free temp/partial 0 1 0
+fix lfr free langevin ${T} ${T} 1000.0 ${seed2}
+fix_modify lfr temp tyf
+label driven
+fix drive top addforce v_fxat 0.0 v_fzat
+variable fs_nN equal v_fsx*0.0694770
+variable fc_nN equal (fcm(top,x)-v_fsx)*0.0694770
+variable fz_nN equal (fcm(top,z)-v_fzat*v_ntop)*0.0694770
+fix av all ave/time 1 ${navg} ${navg} v_xs v_xt v_zt v_fs_nN v_fc_nN v_fz_nN c_tmob file ${out}.dat
+dump d all custom ${nd} ${out}.dump id mol type x y z
+dump_modify d sort id
+
+if "${stage} == load" then "variable n equal round(v_tload*1000/v_dt)"
+if "${stage} == slide" then "variable n equal round(v_dslide/v_vel*1000/v_dt)"
+if "${stage} == reslide" then "variable n equal round(v_dre/v_vel*1000/v_dt)"
+if "${nrun} > 0" then "variable n equal v_ntest"
+if "${stage} == hold" then "jump SELF holdloop"
+run ${n}
+if "${stage} == slide" then "print 'variable xs0 equal $(v_xs:%.6f)' file ${name}.xs"
+jump SELF finish
+
+# ------------------------------------------------------------------ hold: a restart at each time of th
+label holdloop
+variable upto equal round(v_th*1000/v_dt)
+if "${nrun} > 0" then "variable upto equal step+v_ntest"
+run ${upto} upto
+write_restart ${name}.hold_t${th}.restart
+print "hold ${th} ps" append ${name}.hold.done
+next th
+jump SELF holdloop
+label finish
+if "${stage} != hold" then "write_restart ${out}.restart" "print 'done' file ${out}.done"
