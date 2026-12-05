@@ -23,7 +23,12 @@ for N in $NAMES; do
     [ -f "$done" ] && return 0
     echo "== $(date '+%F %T')  $N $*" | tee -a $N.log
     $MPIRUN $MPIOPT -np $NP $LMP -in in.contact -var name $N -var fn $FN -var vel $VEL -var kspring $KSPRING -var dslide $DSLIDE -var dre $DRE -var tload $TLOAD -var T $T -var seed $SEED -var dump_ps $DUMP_PS \
-      -var nrun $NRUN -log $N.lammps.log "$@" >> $N.log 2>&1 || { echo "LAMMPS failed: $(grep -h ERROR $N.log | tail -2 | tr '\n' ' ')" | tee -a $N.log; return 1; }
+      -var nrun $NRUN -log $N.lammps.log "$@" >> $N.log 2>&1 && return 0
+    # LAMMPS can crash on exit after the stage has been written (seen: segfault in fftw_destroy_plan from PPPM::deallocate): keep the stage
+    if [ -f "$done" ] || { [ "$done" = $N.hold.alldone ] && grep -q "hold $last ps" $N.hold.done 2>/dev/null; }; then
+      echo "LAMMPS ended with an error after the stage was written (stage kept): $(grep -h 'Signal:' $N.log | tail -1)" | tee -a $N.log; return 0
+    fi
+    echo "LAMMPS failed: $(grep -h '^ERROR' $N.log | tail -2 | tr '\n' ' ')" | tee -a $N.log; return 1
   }
   last=${TH##* }
   lmp $N.equil.done -var stage equil &&
