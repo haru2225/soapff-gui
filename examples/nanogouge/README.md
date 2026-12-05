@@ -283,12 +283,14 @@ python3 analysis/contact_analyze.py <run folder> [<run folder> ...] -o figs_cont
   MPIRUN=/usr/bin/mpirun bash tseries.sh silica_dry "400 500" 16      # slide 40 A at 5 nN and 400, 500 K (equilibrated and loaded at that T)
   MPIRUN=/usr/bin/mpirun bash repeat.sh smectite_dry 2 16             # the whole slide-hold-slide with another random seed (SEED=2): scatter of the peaks
   ```
-- `contact_wang.py <run folder> [-n names] [--fn 5] [--E 70.9 --nu 0.23]`: the analyses of Wang, Meng et al. on every frame. Contact = slider atom
+- `contact_wang.py <run folder> [-n names] [--fn 5] [--E 73.4 --nu 0.21]`: the analyses of Wang, Meng et al. on every frame. Contact = slider atom
   (no H) within r of a substrate atom, area = discs of 1.6 Å around them seen from above; r = the first minimum of the slider–substrate O–O
-  distances (the same rule for both minerals) and 3.0, 3.5, 4.0 Å; for the silica cap the Hertz area (E, ν of the BKS glass: 70.9 GPa, 0.23,
+  distances (the same rule for both minerals) and 3.0, 3.5, 4.0 Å; for the silica cap the Hertz area (E, ν of the BKS glass: 73.4 GPa, 0.21,
   from a strain ramp at 20 K) and the r it corresponds to; for smectite the overlap of the sheets. Friction against area frame by frame
   (stick-slip), H-bonds of Wang et al. (O–O < 3.5 Å, H–O···O < 30°) across the contact and with water, density profiles under the slider and
   on the open surface, O–O RDF of water within 1 nm of the surface. Tables `wang_*.csv`, `fig_wang_<name>.png`.
+- `render_contact_area.py <run folder> <name> <stage> <timestep> <out> [--r 3.8]`: OVITO pictures of what is counted as contact in a frame: a
+  12 Å slice seen from the side and the slider's lowest 8 Å seen from below, contact atoms amber (discs of 1.6 Å, as in the area).
   `contact_run.sh` also takes `T` (K), `SEED`, `DUMP_PS` and `SHS=0`.
 
 ## A mixed gouge: smectite particles and grains of silica glass (`silica_grain.py`, `GRAIN=`)
