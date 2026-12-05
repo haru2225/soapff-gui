@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One nano-contact for slide-hold-slide (in.contact): a slider pressed on a flat substrate of the same mineral, with or without water.
+"""One nano-contact for slide-hold-slide (in.contact): a slider pressed on a flat substrate, with or without water.
 
   silica    a spherical cap (radius --R, height --h) of silica glass on a slab of silica glass (--tsub thick), both cut from BKS glasses
             (in.glass -> glass.data) and every cut O-Si bond closed by a silanol (O-H).  Force field: BKS + the 30-6 term between the
@@ -9,12 +9,19 @@
             on --nsub periodic layers of the same lattice and octahedral charge, all in ideal stacking: the six-rings of facing surfaces
             aligned, basal spacing --d0 (dry) and Na+ at the ring centres at mid-gap.  The periodic layer is the particle's interior
             cell repeated --na x --nb times, with Mg at random octahedral sites (no two neighbours), the charges and types of the particle.
+  mixed     the silica cap of 'silica' on the periodic smectite layers of 'smectite' (--nsub layers, Na+ of half a layer charge at the
+            ring centres of the top face): a grain of amorphous silica on clay.  Inside the glass BKS as in 'silica', inside the clay
+            ClayFF as in 'smectite'; between glass and clay (and Na+, water) Coulomb with the charges of each model and the
+            Lennard-Jones terms of ClayFF, the glass atoms taken as ClayFF st (Si), ob (O), oh (silanol O), ho (H; no term), mixed as
+            in ClayFF.  So no bond can form between glass and clay (the basal surface of the clay is taken as inert), and the two
+            charge scales (Si +2.4 in BKS, +2.1 in ClayFF) meet at the interface: the adhesion glass - clay is a model assumption.
   --water 1 fills the space from the substrate up to 5 A above the slider with water (0.0334 molecules/A3), also the gap of the contact,
             which is then --gap-wet wide (the load squeezes it); --water 0: the contact starts --gap-dry open (smectite: the dry spacing).
 
 Molecule IDs (the groups of in.contact): 1 held (substrate bottom), 2 thermostat layer, 3 free substrate, 4 free slider, 5 rigid part
 of the slider (driven and loaded), 6 Na+ (smectite), >= 100 water.  x, y periodic, z not (in.contact: boundary p p f).
   python3 build_contact.py --system silica --water 1 --glass-sub glass_sub/glass.data --glass-cap glass_cap/glass.data -o silica_wet
+  python3 build_contact.py --system mixed --water 0 --glass-cap glass_cap/glass.data --particle particle.data --particle-settings particle.settings -o mixed_dry
   python3 build_contact.py --system smectite --water 0 --particle ../../montmorillonite_edge/out_clay_montmorillonite/system.data \
         --particle-settings ../../montmorillonite_edge/out_clay_montmorillonite/system.settings -o smectite_dry
 numpy and scipy.
@@ -24,11 +31,11 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 ap = argparse.ArgumentParser()
-ap.add_argument('--system', required=True, choices=['silica', 'smectite'])
+ap.add_argument('--system', required=True, choices=['silica', 'smectite', 'mixed'])
 ap.add_argument('--water', type=int, default=1)
 ap.add_argument('-o', '--out', required=True, help='prefix: <out>.data, <out>.settings, <out>.json')
 ap.add_argument('--seed', type=int, default=1)
-ap.add_argument('--gap-dry', type=float, default=3.0, help='silica: A between the lowest slider atom and the substrate under it')
+ap.add_argument('--gap-dry', type=float, default=3.0, help='silica: A between the lowest slider atom and the substrate under it (mixed: and the Na+ on the clay)')
 ap.add_argument('--gap-wet', type=float, default=8.0, help='A of water-filled gap of the contact at the start')
 ap.add_argument('--glass-sub'); ap.add_argument('--glass-cap')
 ap.add_argument('--R', type=float, default=36.0); ap.add_argument('--h', type=float, default=25.0)
@@ -165,11 +172,45 @@ def silica_piece(glass, inside, outward, T):
     return t, q, X, bonds, angles, info, L
 
 
+def silica_cap(T):
+    """the spherical cap (apex down, lowest atom at z = 0, axis at x = y = 0): types, charges, positions, molecule IDs, bonds, angles, info"""
+    gc = read_data(a.glass_cap)
+    Lc = np.array([gc['box'][c][1] - gc['box'][c][0] for c in 'xyz'])
+    rb = math.sqrt(a.R ** 2 - (a.R - a.h) ** 2)
+    assert 2 * rb + 8 < min(Lc[0], Lc[1]) and a.h + 6 < Lc[2], f'cap glass too small for base diameter {2 * rb:.1f} A, height {a.h} A'
+    C = np.array([Lc[0] / 2, Lc[1] / 2, 3.0 + a.R])
+
+    def out_cap(o):
+        r = o - C; d = np.linalg.norm(r, axis=1)
+        n = r / d[:, None]; flat = d < a.R - 3.0; n[flat] = [0.0, 0.0, 1.0]
+        return n
+    t2, q2, X2, bonds2, angles2, info_c, _ = silica_piece(gc, lambda x: (np.linalg.norm(x - C, axis=1) < a.R) & (x[:, 2] < 3.0 + a.h), out_cap, T)
+    nheavy2 = info_c['n_si'] + info_c['n_o_bridging'] + info_c['n_silanol']
+    zat2 = X2[:, 2].copy(); zat2[nheavy2:] = X2[[b[1] for b in bonds2], 2]
+    mol2 = np.where(zat2 > 3.0 + a.h - a.trigid, 5, 4)
+    X2 = X2 - [C[0], C[1], 0.0]; X2[:, 2] -= X2[t2 != T['ho'], 2].min()
+    return t2, q2, X2, mol2, bonds2, angles2, info_c, rb
+
+
+def bks_lines(si, ob, oh):
+    """pair_coeff lines of the glass: BKS, the 30-6 term, and the ClayFF O-O term of the silanol O"""
+    ev = 23.060549; cm = (30 / 24) * (30 / 6) ** (6 / 24)
+    st = [f'pair_coeff {si} {si} buck/coul/long 0.0 1.0 0.0  # Si-Si: Coulomb only']
+    for i, j in ((si, ob), (si, oh)): st.append(f'pair_coeff {i} {j} buck/coul/long {18003.7572 * ev:.4f} {1 / 4.87318:.6f} {133.5381 * ev:.4f}  # Si-O (BKS)')
+    for i, j in ((ob, ob), (ob, oh), (oh, oh)): st.append(f'pair_coeff {i} {j} buck/coul/long {1388.7730 * ev:.4f} {1 / 2.76:.6f} {175.0 * ev:.4f}  # O-O (BKS)')
+    for i, j in ((si, ob), (si, oh)): st.append(f'pair_coeff {i} {j} mie/cut {4 * 3.0976e-3 * ev / cm:.6f} 1.3136 30 6  # Si-O 30-6')
+    for i, j in ((ob, ob), (ob, oh), (oh, oh)): st.append(f'pair_coeff {i} {j} mie/cut {4 * 1.0511e-3 * ev / cm:.6f} 1.7792 30 6  # O-O 30-6')
+    # a silanol H has no core (ClayFF, SPC): the O it bonds to must be kept away by the O-O term.  The BKS O-O term is too soft for that
+    # (two silanols H-bonded to each other collapse), so the silanol O gets the O-O Lennard-Jones term of ClayFF on top, as water O has
+    for i, j in ((ob, oh), (oh, oh)): st.append(f'pair_coeff {i} {j} lj/cut 0.1554 3.1655413252962536  # silanol O - O: ClayFF O-O on top of BKS')
+    return st
+
+
 def build_silica():
     T = dict(si=1, ob=2, oh=3, ho=4, hw=5, ow=6)
     global MASS, NAMES
     NAMES = ['si', 'ob', 'oh', 'ho', 'hw', 'ow']; MASS = [28.0855, M_O, M_O, M_H, M_H, M_O]
-    gs, gc = read_data(a.glass_sub), read_data(a.glass_cap)
+    gs = read_data(a.glass_sub)
     # ---- substrate: a slab z0 < z < z0 + tsub of the glass, periodic in x, y
     z0 = 3.0
     Lg = gs['box']['z'][1] - gs['box']['z'][0]
@@ -187,40 +228,16 @@ def build_silica():
     z_surf = X[near, 2].max()                                                              # height of the substrate under the apex
     z_surf_mean = np.sort(X[t != T['ho'], 2])[-200:].mean()
     # ---- slider: spherical cap, apex down
-    Lc = np.array([gc['box'][c][1] - gc['box'][c][0] for c in 'xyz'])
-    rb = math.sqrt(a.R ** 2 - (a.R - a.h) ** 2)
-    assert 2 * rb + 8 < min(Lc[0], Lc[1]) and a.h + 6 < Lc[2], f'cap glass too small for base diameter {2 * rb:.1f} A, height {a.h} A'
-    C = np.array([Lc[0] / 2, Lc[1] / 2, 3.0 + a.R])
-
-    def out_cap(o):
-        r = o - C; d = np.linalg.norm(r, axis=1)
-        n = r / d[:, None]; flat = d < a.R - 3.0; n[flat] = [0.0, 0.0, 1.0]
-        return n
-    t2, q2, X2, bonds2, angles2, info_c, _ = silica_piece(gc, lambda x: (np.linalg.norm(x - C, axis=1) < a.R) & (x[:, 2] < 3.0 + a.h), out_cap, T)
-    nheavy2 = info_c['n_si'] + info_c['n_o_bridging'] + info_c['n_silanol']
-    zat2 = X2[:, 2].copy(); zat2[nheavy2:] = X2[[b[1] for b in bonds2], 2]
-    ztop_cut = 3.0 + a.h
-    mol2 = np.where(zat2 > ztop_cut - a.trigid, 5, 4)
+    t2, q2, X2, mol2, bonds2, angles2, info_c, rb = silica_cap(T)
     gap = a.gap_wet if a.water else a.gap_dry
-    X2 = X2 - [C[0], C[1], 0.0]
-    X2[:, 2] += -X2[t2 != T['ho'], 2].min() + z_surf + gap
-    X2[:, 0] += xc; X2[:, 1] += yc
+    X2 = X2 + [xc, yc, z_surf + gap]
     S.add(t2, q2, X2, mol2, bonds2, angles2)
     z_slider_top = X2[:, 2].max()
     nw = 0
     if a.water: nw = water(S, Lx, Ly, z_surf_mean - 3.0, z_slider_top + 5.0, T['hw'], T['ow'], 2, 2)
-    ev = 23.060549; cm = (30 / 24) * (30 / 6) ** (6 / 24)
     e_sio = math.sqrt(1.8405e-6 * 0.1554); s_sio = 0.5 * (3.302 + 3.1655413252962536)
     st = ['# generated by build_contact.py: silica glass (BKS + 30-6 term), silanols and flexible SPC water (ClayFF terms)',
-          'pair_style hybrid/overlay buck/coul/long 10.0 lj/cut/coul/long 10.0 mie/cut 3.5 lj/cut 10.0',
-          'pair_coeff 1 1 buck/coul/long 0.0 1.0 0.0  # Si-Si: Coulomb only']
-    for i, j in ((1, 2), (1, 3)): st.append(f'pair_coeff {i} {j} buck/coul/long {18003.7572 * ev:.4f} {1 / 4.87318:.6f} {133.5381 * ev:.4f}  # Si-O (BKS)')
-    for i, j in ((2, 2), (2, 3), (3, 3)): st.append(f'pair_coeff {i} {j} buck/coul/long {1388.7730 * ev:.4f} {1 / 2.76:.6f} {175.0 * ev:.4f}  # O-O (BKS)')
-    for i, j in ((1, 2), (1, 3)): st.append(f'pair_coeff {i} {j} mie/cut {4 * 3.0976e-3 * ev / cm:.6f} 1.3136 30 6  # Si-O 30-6')
-    for i, j in ((2, 2), (2, 3), (3, 3)): st.append(f'pair_coeff {i} {j} mie/cut {4 * 1.0511e-3 * ev / cm:.6f} 1.7792 30 6  # O-O 30-6')
-    # a silanol H has no core (ClayFF, SPC): the O it bonds to must be kept away by the O-O term.  The BKS O-O term is too soft for that
-    # (two silanols H-bonded to each other collapse), so the silanol O gets the O-O Lennard-Jones term of ClayFF on top, as water O has
-    for i, j in ((2, 3), (3, 3)): st.append(f'pair_coeff {i} {j} lj/cut 0.1554 3.1655413252962536  # silanol O - O: ClayFF O-O on top of BKS')
+          'pair_style hybrid/overlay buck/coul/long 10.0 lj/cut/coul/long 10.0 mie/cut 3.5 lj/cut 10.0'] + bks_lines(1, 2, 3)
     for i in range(1, 7):
         for j in range(max(i, 4), 7):
             if (i, j) == (1, 6): st.append(f'pair_coeff 1 6 lj/cut/coul/long {e_sio:.6e} {s_sio:.4f}  # Si - water O (ClayFF st, ow)')
@@ -230,16 +247,16 @@ def build_silica():
            'angle_coeff 1 30.0191 109.47  # Si-O-H (ClayFF edge)', 'angle_coeff 2 45.7696 109.47  # H-O-H (water)']
     meta = dict(system='silica', substrate=info_s, slider=info_c, R=a.R, h=a.h, base_radius=rb, tsub=a.tsub, gap=gap, n_water=nw,
                 z_surface=float(z_surf), clay_types=[], solid_types=[1, 2, 3, 4], type_hw=5, type_ow=6, types=NAMES,
-                silanol_per_nm2_substrate=float(info_s['n_silanol'] / (2 * Lx * Ly) * 100))
+                silanol_per_nm2_substrate=float(info_s['n_silanol'] / (2 * Lx * Ly) * 100), silanol_angle_type=1)
     return S, Lx, Ly, st, meta, 2, 2
 
 
 # ================================================================ smectite
 def build_smectite():
     global MASS, NAMES
-    P = read_data(a.particle)
-    ntp = max(P['mass']); NAMES = [P['name'][i] for i in range(1, ntp + 1)] + ['hw', 'ow']
-    MASS = [P['mass'][i] for i in range(1, ntp + 1)] + [M_H, M_O]
+    P = read_data(a.particle); mixed = a.system == 'mixed'
+    ntp = max(P['mass']); NAMES = [P['name'][i] for i in range(1, ntp + 1)] + ['hw', 'ow'] + (['si_g', 'ob_g', 'oh_g', 'ho_g'] if mixed else [])
+    MASS = [P['mass'][i] for i in range(1, ntp + 1)] + [M_H, M_O] + ([28.0855, M_O, M_O, M_H] if mixed else [])
     T = {n: i + 1 for i, n in enumerate(NAMES)}
     t, q, x = P['type'], P['q'], P['x']
     QT = {k: float(np.round(q[t == k].mean(), 6)) for k in np.unique(t)}
@@ -339,8 +356,10 @@ def build_smectite():
         else:
             pick = rng.choice(len(centres), n_here, replace=False)
             na_x.append(np.column_stack([centres[pick], np.full(n_here, zmid_up)]))
+    pm = t != T['Na']
+    if mixed: return mixed_rest(S, T, QT, n_mg, na_x, top_centres, top_z, z_oct - d_c + zb_hi, x[pm, :2].mean(0), Lx, Ly, ntp, info, n_bottom)
     # ---- slider: nslider particles; each has 24 Na in the file (all under it): half under, half over (a tactoid in ideal stacking)
-    pna = x[t == T['Na']]; pm = t != T['Na']
+    pna = x[t == T['Na']]
     sl_oct = np.isin(t[pm], [T['ao'], T['mgo'], T['ala'], T['alb'], T['mga'], T['mgb']])
     idmap = -np.ones(len(t), int); idmap[pm] = np.arange(pm.sum())
     pb = [(b[1], idmap[b[2] - 1], idmap[b[3] - 1]) for b in P['bonds']]; pg = [(g[1], idmap[g[2] - 1], idmap[g[3] - 1], idmap[g[4] - 1]) for g in P['angles']]
@@ -389,6 +408,50 @@ def build_smectite():
     # origin of the box: the particle in the middle
     c = x[pm, :2].mean(0); S.shift = np.array([Lx / 2 - c[0], Ly / 2 - c[1], 0.0])
     return S, Lx, Ly, st, meta, 2, 7
+
+
+def mixed_rest(S, T, QT, n_mg, na_x, top_centres, top_z, z_basal, centre, Lx, Ly, ntp, info, n_bottom):
+    """'mixed': the Na+ of the top face of the clay, the silica cap over the middle of the box, water, and the force field"""
+    pick = rng.choice(len(top_centres), n_mg - n_mg // 2, replace=False)
+    na_x.append(np.column_stack([top_centres[pick], np.full(len(pick), top_z)]))
+    NA = np.vstack(na_x); S.add(np.full(len(NA), T['Na']), np.full(len(NA), QT[T['Na']]), NA, 6)
+    Tg = dict(si=T['si_g'], ob=T['ob_g'], oh=T['oh_g'], ho=T['ho_g'])
+    t2, q2, X2, mol2, bonds2, angles2, info_c, rb = silica_cap(Tg)
+    gap = a.gap_wet if a.water else a.gap_dry
+    z_cap = (z_basal + gap) if a.water else (top_z + gap)                   # dry: above the Na+ that lie on the clay
+    X2 = X2 + [centre[0], centre[1], z_cap]
+    S.add(t2, q2, X2, mol2, [(3, b[1], b[2]) for b in bonds2], [(8, g[1], g[2], g[3]) for g in angles2])
+    nw = water(S, Lx, Ly, z_basal + 0.5, X2[:, 2].max() + 5.0, T['hw'], T['ow'], 2, 7) if a.water else 0
+    # ---- force field: ClayFF terms between all pairs but those inside the glass, which are BKS
+    lj = {}
+    for l in open(a.particle_settings):
+        m = re.match(r'^pair_coeff\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)', l)
+        if m: assert m.group(1) == m.group(2), 'particle settings: only pair_coeff i i lines are understood'; lj[int(m.group(1))] = (float(m.group(3)), float(m.group(4)))
+    assert set(lj) == set(range(1, ntp + 1)), 'particle settings: a pair_coeff i i line for every type is needed'
+    lj[T['hw']] = (0.0, 0.0); lj[T['ow']] = (0.1554, 3.1655413252962536)
+    lj[Tg['si']] = (1.8405e-6, 3.302); lj[Tg['ob']] = lj[Tg['oh']] = (0.1554, 3.1655413252962536); lj[Tg['ho']] = (0.0, 0.0)
+    G = set(Tg.values()); nt = len(NAMES)
+    st = ['# generated by build_contact.py --system mixed: silica glass (BKS + 30-6 term, silanols) on smectite (ClayFF + edge terms of soapff-gui),',
+          '# flexible SPC water; glass - clay / Na+ / water: Coulomb and the Lennard-Jones terms of ClayFF (glass: st, ob, oh, ho), arithmetic mixing',
+          'pair_style hybrid/overlay buck/coul/long 10.0 lj/cut/coul/long 10.0 mie/cut 3.5 lj/cut 10.0'] + bks_lines(Tg['si'], Tg['ob'], Tg['oh'])
+    for i in range(1, nt + 1):
+        for j in range(i, nt + 1):
+            if i in G and j in G:
+                if Tg['ho'] in (i, j): st.append(f'pair_coeff {i} {j} lj/cut/coul/long 0.0 0.0  # {NAMES[i - 1]} - {NAMES[j - 1]}: Coulomb only')
+                continue
+            e = math.sqrt(lj[i][0] * lj[j][0]); sg = 0.5 * (lj[i][1] + lj[j][1]) if e > 0 else 0.0
+            st.append(f'pair_coeff {i} {j} lj/cut/coul/long {e:.6e} {sg:.6f}  # {NAMES[i - 1]} - {NAMES[j - 1]}')
+    st += [l.strip() for l in open(a.particle_settings) if re.match(r'^(bond_coeff|angle_coeff)\s', l)]
+    st += ['bond_coeff 2 554.1349 1.0  # O-H (water)', 'angle_coeff 7 45.7696 109.47  # HOH (water)',
+           'bond_coeff 3 553.935 1.0  # O-H (silanol of the glass; ClayFF edge)', 'angle_coeff 8 30.0191 109.47  # Si-O-H (silanol of the glass; ClayFF edge)']
+    tt, qq, X, mol = S.arrays()
+    info.update(n_na=int(len(NA)), n_na_bottom=int(n_bottom), n_na_top=int(len(pick)))
+    info.pop('d_contact', None)
+    meta = dict(system='mixed', n_water=nw, z_surface=float(X[mol == 3, 2].max()), clay_types=list(range(1, ntp + 1)),
+                solid_types=list(range(1, ntp + 1)) + sorted(G), type_hw=T['hw'], type_ow=T['ow'], types=NAMES, nsub=a.nsub, slider=info_c, R=a.R, h=a.h,
+                base_radius=rb, gap=gap, silanol_angle_type=8, **info)
+    S.shift = np.array([Lx / 2 - centre[0], Ly / 2 - centre[1], 0.0])
+    return S, Lx, Ly, st, meta, 3, 8
 
 
 S, Lx, Ly, settings, meta, nbt, nat = build_silica() if a.system == 'silica' else build_smectite()

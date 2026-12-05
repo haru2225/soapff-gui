@@ -212,7 +212,7 @@ def figures(SS, out, args):
     fig.suptitle('Reslide after the hold (dotted line and band: peak of steady sliding ± its scatter; the peak is taken left of the vertical line)', x=0.01, ha='left', fontsize=13, fontweight='bold'); fig.tight_layout()
     fig.savefig(os.path.join(out, 'fig_contact_reslide.png'), facecolor='white'); plt.close(fig)
     # healing
-    fig, ax = plt.subplots(figsize=(7.4, 4.8), dpi=160); style(ax, 'Peak force after the hold minus the peak of steady sliding, ΔF$_s$ (nN)', logx=True)
+    fig, ax = plt.subplots(figsize=(8.2, 4.8), dpi=160); style(ax, 'ΔF$_s$ = peak after the hold − peak of steady sliding (nN)', logx=True)
     ax.axhline(0, color=INK, lw=0.9)
     tmin = 6.0
     for S in SS:

@@ -270,7 +270,43 @@ python3 analysis/contact_analyze.py <run folder> [<run folder> ...] -o figs_cont
   silanol groups that left their Si (wear). `render_contact.py` draws a model or a dump frame with OVITO.
 - Sliding silica wears: silanol groups leave their Si and are carried along (BKS lets the Si–O contact break). `in.contact` therefore has
   `thermo_modify lost/bond ignore`: the Si–O–H angle of such a group is left out once its atoms are too far apart, instead of stopping the run.
-- Neither force field can form a Si–O–Si bond across the contact: what is seen is the physical part of the healing (area, H-bonds, water film, stacking).
+- BKS can join the two glasses by direct Si–O contacts where silanols have gone (dry silica: 1 → 11 during the first slide); what neither force
+  field does is the silanol condensation reaction (Si–OH + HO–Si → Si–O–Si + H₂O). So the healing seen is that of area, H-bonds, water film,
+  stacking and BKS Si–O contacts, not of the chemistry.
+- `contact_wear.py <run folder> [-n names] [-s stages]`: from the dumps, atoms moved > 3 Å (and > 5.5 Å, as Li & Fukuyama 2025) away from where their
+  body took them, the groups they hang together in (single OH vs pieces with Si), Si–O contacts across the contact, Si without four O, the profile of
+  the shear across the contact and the shear work; `fig_contact_wear.png`.
+- `--system mixed`: the silica cap on the smectite layers (a glass grain on clay); the glass–clay terms are those of the mixed gouge below.
+- Series of one structure (helpers next to `contact_run.sh`, the names made from the base name):
+  ```
+  MPIRUN=/usr/bin/mpirun bash series.sh silica_dry "1 10 20 40" 16   # slide 40 A at each load (nN), no hold (SHS=0), a frame every 1 ps (DUMP_PS=1): mu, adhesion
+  MPIRUN=/usr/bin/mpirun bash repeat.sh smectite_dry 2 16             # the whole slide-hold-slide with another random seed (SEED=2): scatter of the peaks
+  ```
+  `contact_run.sh` also takes `T` (K), `SEED`, `DUMP_PS` and `SHS=0`.
+
+## A mixed gouge: smectite particles and grains of silica glass (`silica_grain.py`, `GRAIN=`)
+
+Fault gouges hold amorphous silica next to the clay. `silica_grain.py` cuts a sphere from a BKS glass (`contact/in.glass`, a cube larger than 2 R + 4 Å)
+and ends its surface by silanols; its types come after those of the clay particle. `go.sh` then places the grains at random with the particles:
+
+```
+lmp -in contact/in.glass -var lx 46 -var ly 46 -var lz 46 -var seed 7                          # glass.data (6,438 atoms)
+python3 silica_grain.py --glass glass.data --like particle.data --R 20 --seed 2 -o silica_grain.data   # 2,847 atoms, 4 nm across
+env GRAIN=silica_grain.data NGRAIN=14 MWMC0=0.05 ORIENT=nro NOSUB=1 ./go.sh 40 "5.6" one 16 RUN_N40_g14_w0.05
+bash local_run.sh RUN_N40_g14_w0.05 16                                                       # on a PC, in tmux
+python3 analysis/render_gouge.py RUN_N40_g14_w0.05/gouge.data gouge.png --water 0            # picture (OVITO): clay blue, glass brown
+```
+
+- 40 particles + 14 grains (30 wt% of the solid) has the 54 bodies of the pure-smectite run `N54`, so the two compare directly; m_w is then water /
+  (clay + glass).
+- Force field: BKS + the 30-6 term inside the glass; between glass and clay, Na⁺ and water, Coulomb with the charges of each model and the
+  Lennard-Jones terms of ClayFF (the glass atoms taken as ClayFF st, ob, oh, ho). No bond forms between glass and clay; two grains that touch
+  interact by BKS. The two charge scales (Si +2.4 in BKS, +2.1 in ClayFF) meeting at the interface is an assumption.
+- `go.sh` sets `mixed 1`, `nclay` (solid types), `thw`, `tow` for `in.all`; with `mixed 1` the hybrid pair coefficients are read again after each
+  `read_restart` (a restart file does not keep them for a hybrid style).
+- The grains carry 6.6 silanols per nm² (cut surface), more than the ~4.6 of real amorphous silica.
+- The analysis scripts of the gouge take the clay types from `gouge.json` (`clay_types`); the grains (`grain_types`) are counted with the solid
+  by `in.all` but not yet by `order_parameter.py`.
 
 ## Analysis (on the supercomputer `./sifpy` in place of `python3`; any other computer: numpy and matplotlib; `analysis/` in the repository, next to `go.sh` in the pack)
 

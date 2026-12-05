@@ -11,6 +11,12 @@ Water is the flexible SPC water of ClayFF (Cygan et al. 2004). Needs numpy (and 
 broken scipy, a cell list in numpy does the same, a little slower).
 
     python build_gouge.py -n 12 --mwmc 3.0 --nconf 300 --seed 1 -o gouge_N12
+
+A mixed gouge: --grain-data <a grain of silica_grain.py> --ngrain <number> puts grains of silica glass among the clay particles (placed
+first, at random).  The water content is then m_w / (clay + grains), and the force field is a hybrid: BKS (+ the 30-6 term) inside the
+glass; between glass and clay, Na+, water the Coulomb term with the charges of each model and the Lennard-Jones terms of ClayFF (the glass
+atoms as ClayFF st, ob, oh, ho), so no bond forms between a grain and the clay; two grains that touch interact by BKS (they can weld).
+    python build_gouge.py -n 40 --grain-data silica_grain.data --ngrain 14 --mwmc 0.05 --box-mwmc 2 --aspect 1 --nconf 10 -o gouge
 """
 import argparse, json, os, re, sys
 import numpy as np
@@ -89,6 +95,9 @@ p.add_argument('--box-mwmc', type=float, default=None, help='size the box as for
                'structure (the particles at random need room) with the water of --mwmc on the clay surfaces first (adsorbed, interlayers), '
                'to be compacted by LAMMPS (in.all c01 iso / z, p01)')
 p.add_argument('--lx', type=float, default=0.0, help='A: Lx = Ly of the box, Lz from the volume (default 0: from --aspect)')
+p.add_argument('--grain-data', default=None, help='data file of one grain of silica glass (silica_grain.py): a mixed gouge')
+p.add_argument('--ngrain', type=int, default=0, help='number of grains (with --grain-data)')
+p.add_argument('--grain-density', type=float, default=2.2, help='g/cm3, to size the box')
 p.add_argument('--seed', type=int, default=1)
 p.add_argument('-o', '--out', default='gouge')
 a = p.parse_args()
@@ -101,24 +110,29 @@ rng = np.random.default_rng(a.seed) if hasattr(np.random, 'default_rng') else _O
 os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
 
 # ---------------------------------------------------------------- read the particle (LAMMPS data, atom_style full)
-txt = open(a.particle_data).read().split('\n')
-sec = None; masses = {}; atoms = []; bonds = []; angles = []; box = {}
-for l in txt:
-    s = l.strip()
-    if not s: continue
-    m = re.match(r'^(\S+)\s+(\S+)\s+([xyz])lo\s+[xyz]hi', s)
-    if m: box[m.group(3)] = (float(m.group(1)), float(m.group(2))); continue
-    if s.startswith('Masses'): sec = 'm'; continue
-    if s.startswith('Atoms'): sec = 'a'; continue
-    if s.startswith('Bonds'): sec = 'b'; continue
-    if s.startswith('Angles'): sec = 'g'; continue
-    if s.startswith('Velocities'): sec = None; continue
-    pp = s.split()
-    if sec == 'm': masses[int(pp[0])] = (float(pp[1]), s.split('#')[1].strip() if '#' in s else '')
-    elif sec == 'a' and len(pp) >= 7: atoms.append((int(pp[0]), int(pp[2]), float(pp[3]), float(pp[4]), float(pp[5]), float(pp[6])))
-    elif sec == 'b' and len(pp) >= 4: bonds.append(tuple(int(v) for v in pp[:4]))
-    elif sec == 'g' and len(pp) >= 5: angles.append(tuple(int(v) for v in pp[:5]))
-atoms.sort()
+def read_particle(path):
+  txt = open(path).read().split('\n')
+  sec = None; masses = {}; atoms = []; bonds = []; angles = []; box = {}
+  for l in txt:
+      s = l.strip()
+      if not s: continue
+      m = re.match(r'^(\S+)\s+(\S+)\s+([xyz])lo\s+[xyz]hi', s)
+      if m: box[m.group(3)] = (float(m.group(1)), float(m.group(2))); continue
+      if s.startswith('Masses'): sec = 'm'; continue
+      if s.startswith('Atoms'): sec = 'a'; continue
+      if s.startswith('Bonds'): sec = 'b'; continue
+      if s.startswith('Angles'): sec = 'g'; continue
+      if s.startswith('Velocities'): sec = None; continue
+      pp = s.split()
+      if sec == 'm': masses[int(pp[0])] = (float(pp[1]), s.split('#')[1].strip() if '#' in s else '')
+      elif sec == 'a' and len(pp) >= 7: atoms.append((int(pp[0]), int(pp[2]), float(pp[3]), float(pp[4]), float(pp[5]), float(pp[6])))
+      elif sec == 'b' and len(pp) >= 4: bonds.append(tuple(int(v) for v in pp[:4]))
+      elif sec == 'g' and len(pp) >= 5: angles.append(tuple(int(v) for v in pp[:5]))
+  atoms.sort()
+  return masses, atoms, bonds, angles
+
+
+masses, atoms, bonds, angles = read_particle(a.particle_data)
 ptype = np.array([x[1] for x in atoms]); pq = np.array([x[2] for x in atoms]); pos0 = np.array([[x[3], x[4], x[5]] for x in atoms])
 natp = len(atoms); ntp = max(masses)
 n_bt = max(b[1] for b in bonds); n_at = max(g[1] for g in angles)
@@ -132,6 +146,20 @@ pos0 = pos0 @ v[:, ::-1]                      # x,y in the plane of the layer, z
 R = np.sqrt((pos0[:, :2] ** 2).sum(1)).max(); thick = np.ptp(pos0[:, 2])
 nNa = int((np.array([masses[t][1] for t in ptype]) == 'Na').sum())
 print(f'particle: {natp} atoms, mass {mass_p:.0f} amu, radius {R:.1f} A, thickness {thick:.1f} A, {nNa} Na, {len(bonds)} bonds, {len(angles)} angles')
+# ---------------------------------------------------------------- the grain of a mixed gouge (silica_grain.py)
+NG = a.ngrain if a.grain_data else 0
+gbonds, gangles, natg, mass_g, Rg, ntp_c = [], [], 0, 0.0, 0.0, ntp
+if NG:
+    gm, gatoms, gbonds, gangles = read_particle(a.grain_data)
+    assert all(abs(gm[t][0] - masses[t][0]) < 1e-3 for t in masses), 'the grain must have the types of the particle first (silica_grain.py --like <the particle>)'
+    gnames = [gm[t][1] for t in sorted(gm) if t > ntp]
+    assert gnames == ['si_g', 'ob_g', 'oh_g', 'ho_g'], f'grain types after the particle\'s: {gnames} (expected si_g ob_g oh_g ho_g of silica_grain.py)'
+    masses = gm; ntp = max(gm)
+    gtype = np.array([x[1] for x in gatoms]); gq = np.array([x[2] for x in gatoms]); gpos0 = np.array([[x[3], x[4], x[5]] for x in gatoms])
+    gpos0 = gpos0 - gpos0.mean(0); natg = len(gatoms); mass_g = sum(gm[t][0] for t in gtype); Rg = np.sqrt((gpos0 ** 2).sum(1)).max()
+    n_bt = max(n_bt, max(b[1] for b in gbonds)); n_at = max(n_at, max(g[1] for g in gangles))
+    print(f'grain: {natg} atoms, mass {mass_g:.0f} amu, radius {Rg:.1f} A; {NG} grains = {100 * NG * mass_g / (NG * mass_g + a.n * mass_p):.1f} % of the solid mass')
+mass_solid = a.n * mass_p + NG * mass_g
 
 # ---------------------------------------------------------------- water (flexible SPC, ClayFF)
 T_HW, T_OW = ntp + 1, ntp + 2; B_W = n_bt + 1; A_W = n_at + 1
@@ -141,13 +169,13 @@ wat0 = np.array([[0, 0, 0], [r_oh * np.sin(th / 2), 0, r_oh * np.cos(th / 2)], [
 wat0 -= (wat0 * np.array([M_O, M_H, M_H])[:, None]).sum(0) / M_W          # about the centre of mass
 
 # ---------------------------------------------------------------- box
-n_w = int(round(a.mwmc * a.n * mass_p / M_W))
+n_w = int(round(a.mwmc * mass_solid / M_W))
 bw = a.mwmc if a.box_mwmc is None else max(a.box_mwmc, a.mwmc); loose = bw > a.mwmc
-V = a.n * mass_p * 1.66054 / a.clay_density + int(round(bw * a.n * mass_p / M_W)) * 29.9   # A^3  (1 amu/(g/cm3) = 1.66054 A^3; water 29.9 A^3)
+V = a.n * mass_p * 1.66054 / a.clay_density + NG * mass_g * 1.66054 / a.grain_density + int(round(bw * mass_solid / M_W)) * 29.9   # A^3  (1 amu/(g/cm3) = 1.66054 A^3; water 29.9 A^3)
 if a.lx > 0: L = np.array([a.lx, a.lx, V / a.lx ** 2])
 else: Lx = (V / a.aspect) ** (1 / 3); L = np.array([Lx, Lx, a.aspect * Lx])
 if loose: print(f'loose structure: the box of m_w/m_c {bw}, the water of m_w/m_c {a.mwmc} on the clay surfaces first')
-print(f'N={a.n}: {n_w} water, box {L[0]:.1f} x {L[1]:.1f} x {L[2]:.1f} A, {(a.n * natp + 3 * n_w)} atoms')
+print(f'N={a.n}' + (f' + {NG} grains' if NG else '') + f': {n_w} water, box {L[0]:.1f} x {L[1]:.1f} x {L[2]:.1f} A, {(a.n * natp + NG * natg + 3 * n_w)} atoms')
 
 def rotmat(q):
     q = q / np.linalg.norm(q); w, x, y, z = q
@@ -186,17 +214,29 @@ def make_stack(ks):
             return rel, d
         d += 0.5
 
+def place_grains():
+    """the grains of a mixed gouge, at random, before the clay: [(centre, positions, tree, rotation, radius)] or None"""
+    gr = []
+    for i in range(NG):
+        for t in range(5000):
+            c = rng.random(3) * L; Rm = rotmat(rng.normal(size=4)); xyz = (gpos0 @ Rm.T + c) % L; tr = cKDTree(xyz, boxsize=L)
+            if all(np.linalg.norm(mic(c - g[0])) > 2 * Rg + 2 or tr.count_neighbors(g[2], a.mind) == 0 for g in gr): gr.append((c, xyz, tr, Rm, Rg)); break
+        else: return None
+    return gr
+
 best = None
 for k in range(a.nconf if a.stack <= 1 else 0):
     out = []; Rms = []
     ok = True
+    grains = place_grains()
+    if grains is None: continue
     for i in range(a.n):
         for t in range(5000):
             c = rng.random(3) * L; Rm = rand_rot()
             xyz = (pos0 @ Rm.T + c) % L
             tr = cKDTree(xyz, boxsize=L); good = True
-            for (c2, x2, tr2, _) in out:
-                if np.linalg.norm(mic(c - c2)) > 2 * R + 2: continue
+            for (c2, x2, tr2, _, R2) in [(o[0], o[1], o[2], o[3], R) for o in out] + grains:
+                if np.linalg.norm(mic(c - c2)) > R + R2 + 2: continue
                 if tr.count_neighbors(tr2, a.mind) > 0: good = False; break
             if good: out.append((c, xyz, tr, Rm)); Rms.append(Rm); break
         else: ok = False; break
@@ -204,12 +244,15 @@ for k in range(a.nconf if a.stack <= 1 else 0):
         if a.nconf <= 50: print(f'  config {k + 1} of {a.nconf}: the particles did not all fit', flush=True)
         continue
     S = order_S(Rms)
-    if best is None or S < best[0]: best = (S, out, Rms, k)
+    if best is None or S < best[0]: best = (S, out, Rms, k, grains)
     if a.nconf <= 50 or (k + 1) % 50 == 0: print(f'  config {k + 1} of {a.nconf}: S = {S:.3f}, best S = {best[0]:.3f}', flush=True)
 # stacks of a.stack particles (the last one smaller when a.n is not a multiple), placed as rigid units
 for k in range(a.nconf if a.stack > 1 else 0):
-    out = []; Rms = []; units = []; dmax = 0.0
+    out = []; Rms = []; dmax = 0.0
     ok = True
+    grains = place_grains()
+    if grains is None: continue
+    units = [(g[0], g[2], g[4]) for g in grains]
     sizes = [a.stack] * (a.n // a.stack) + ([a.n % a.stack] if a.n % a.stack else [])
     for ks in sizes:
         rel, d = make_stack(ks); dmax = max(dmax, d)
@@ -229,14 +272,14 @@ for k in range(a.nconf if a.stack > 1 else 0):
         else: ok = False; break
     if not ok: continue
     S = order_S(Rms)
-    if best is None or S < best[0]: best = (S, out, Rms, k)
+    if best is None or S < best[0]: best = (S, out, Rms, k, grains)
     if (k + 1) % 50 == 0: print(f'  config {k + 1}: best S = {best[0]:.3f}' if best else f'  config {k + 1}: none placed')
 if a.stack > 1 and best is not None:
     print(f'stacks of {a.stack} particles (sizes {sizes}), layer spacing {dmax:.1f} A (asked {a.d001} A)')
 if best is None: sys.exit('could not place the particles: use fewer particles, a larger --mwmc (bigger box) or --mind smaller')
-S, out, Rms, kb = best
+S, out, Rms, kb, grains = best
 print(f'kept configuration {kb} with S = {S:.3f}')
-clay_xyz = np.vstack([o[1] for o in out])
+clay_xyz = np.vstack([o[1] for o in out] + [g[1] for g in grains])
 
 # ---------------------------------------------------------------- water on a jittered grid, random orientation
 tree_c = cKDTree(clay_xyz, boxsize=L)
@@ -264,10 +307,10 @@ wxyz = np.empty((n_w, 3, 3))
 for i in range(n_w): wxyz[i] = (wat0 @ rotmat(rng.normal(size=4)).T) + g[i]
 
 # ---------------------------------------------------------------- write data + settings
-ntypes = ntp + 2; nat = a.n * natp + 3 * n_w
+ntypes = ntp + 2; nsol = a.n * natp + NG * natg; nat = nsol + 3 * n_w
 with open(f'{a.out}.data', 'w') as f:
-    f.write(f'{a.n} Na-montmorillonite edge particles' + (f' in stacks of {a.stack} (d001 {a.d001} A)' if a.stack > 1 else '') + f' + {n_w} flexible SPC water (build_gouge.py), S = {S:.3f}\n\n')
-    f.write(f'{nat} atoms\n{ntypes} atom types\n{a.n * len(bonds) + 2 * n_w} bonds\n{n_bt + 1} bond types\n{a.n * len(angles) + n_w} angles\n{n_at + 1} angle types\n\n')
+    f.write(f'{a.n} Na-montmorillonite edge particles' + (f' in stacks of {a.stack} (d001 {a.d001} A)' if a.stack > 1 else '') + (f' + {NG} grains of silica glass' if NG else '') + f' + {n_w} flexible SPC water (build_gouge.py), S = {S:.3f}\n\n')
+    f.write(f'{nat} atoms\n{ntypes} atom types\n{a.n * len(bonds) + NG * len(gbonds) + 2 * n_w} bonds\n{n_bt + 1} bond types\n{a.n * len(angles) + NG * len(gangles) + n_w} angles\n{n_at + 1} angle types\n\n')
     for d, lab in zip(range(3), 'xyz'): f.write(f'0.0 {L[d]:.6f} {lab}lo {lab}hi\n')
     f.write('\nMasses\n\n')
     for t in range(1, ntp + 1): f.write(f'{t} {masses[t][0]:.5f}  # {masses[t][1]}\n')
@@ -279,18 +322,27 @@ with open(f'{a.out}.data', 'w') as f:
         # keep each particle whole: unwrapped positions about its centre, placed inside the box by shifting the whole particle
         full = pos0 @ Rm.T + c
         for j in range(natp): wr(pi * natp + j + 1, pi + 1, int(ptype[j]), pq[j], full[j])
-    base = a.n * natp
+    for gi_, (c, xyz, tr, Rm, _) in enumerate(grains):                    # the grains after the clay particles: molecules n+1 .. n+NG
+        full = gpos0 @ Rm.T + c
+        for j in range(natg): wr(a.n * natp + gi_ * natg + j + 1, a.n + gi_ + 1, int(gtype[j]), gq[j], full[j])
+    base = nsol
     for i in range(n_w):
-        for j, (t, q) in enumerate(((T_OW, Q_O), (T_HW, Q_H), (T_HW, Q_H))): wr(base + 3 * i + j + 1, a.n + 1 + i, t, q, wxyz[i, j])
+        for j, (t, q) in enumerate(((T_OW, Q_O), (T_HW, Q_H), (T_HW, Q_H))): wr(base + 3 * i + j + 1, a.n + NG + 1 + i, t, q, wxyz[i, j])
     f.write('\nBonds\n\n'); bi = 0
     for pi in range(a.n):
         for b in bonds: bi += 1; f.write(f'{bi} {b[1]} {b[2] + pi * natp} {b[3] + pi * natp}\n')
+    for gi_ in range(NG):
+        o = a.n * natp + gi_ * natg
+        for b in gbonds: bi += 1; f.write(f'{bi} {b[1]} {b[2] + o} {b[3] + o}\n')
     for i in range(n_w):
         o = base + 3 * i + 1
         bi += 1; f.write(f'{bi} {B_W} {o} {o + 1}\n'); bi += 1; f.write(f'{bi} {B_W} {o} {o + 2}\n')
     f.write('\nAngles\n\n'); gi = 0
     for pi in range(a.n):
         for g_ in angles: gi += 1; f.write(f'{gi} {g_[1]} {g_[2] + pi * natp} {g_[3] + pi * natp} {g_[4] + pi * natp}\n')
+    for gi_ in range(NG):
+        o = a.n * natp + gi_ * natg
+        for g_ in gangles: gi += 1; f.write(f'{gi} {g_[1]} {g_[2] + o} {g_[3] + o} {g_[4] + o}\n')
     for i in range(n_w):
         o = base + 3 * i + 1; gi += 1; f.write(f'{gi} {A_W} {o + 1} {o} {o + 2}\n')
 # the data file keeps the particles unwrapped about their centres; LAMMPS wraps them with `change_box all ... remap` / run start
@@ -298,9 +350,44 @@ names = {t: masses[t][1] for t in masses}
 with open(f'{a.out}.settings', 'w') as f:
     f.write('# force field: Na-montmorillonite edge particle (Underwood & Bourg 2020, after Lammers et al.; ClayFF) + flexible SPC water (ClayFF, Cygan et al. 2004)\n')
     f.write('# generated by build_gouge.py; the pair_coeff / bond_coeff / angle_coeff lines of the particle are those of soapff-gui\n')
-    for l in coef: f.write(l + '\n')
-    f.write(f'pair_coeff {T_HW} {T_HW} 0.0 0.0  # hw\npair_coeff {T_OW} {T_OW} 0.1554 3.1655413252962536  # ow\n')
+    if not NG:
+        for l in coef: f.write(l + '\n')
+        f.write(f'pair_coeff {T_HW} {T_HW} 0.0 0.0  # hw\npair_coeff {T_OW} {T_OW} 0.1554 3.1655413252962536  # ow\n')
+    else:
+        # mixed gouge: BKS + 30-6 inside the glass (types si_g, ob_g, oh_g, ho_g); every other pair Coulomb + the Lennard-Jones term of
+        # ClayFF, the glass atoms as ClayFF st, ob, oh, ho, arithmetic mixing.  ${rc}: the real-space cutoff of the input (in.init / in.all).
+        # The pair_coeff lines of a hybrid style are not kept in a restart file: in.all includes this file again after read_restart.
+        lj = {}
+        for l in coef:
+            m = re.match(r'^pair_coeff\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)', l)
+            if m:
+                if m.group(1) != m.group(2): sys.exit('particle settings: only "pair_coeff i i" lines are understood for a mixed gouge')
+                lj[int(m.group(1))] = (float(m.group(3)), float(m.group(4)))
+        si, ob, oh, ho = ntp_c + 1, ntp_c + 2, ntp_c + 3, ntp_c + 4
+        lj[si] = (1.8405e-6, 3.302); lj[ob] = lj[oh] = (0.1554, 3.1655413252962536); lj[ho] = (0.0, 0.0)
+        lj[T_HW] = (0.0, 0.0); lj[T_OW] = (0.1554, 3.1655413252962536)
+        if set(lj) != set(range(1, ntypes + 1)): sys.exit('particle settings: a "pair_coeff i i" line is needed for every type of the particle')
+        nm = {**{t: masses[t][1] for t in masses}, T_HW: 'hw', T_OW: 'ow'}; ev = 23.060549; cm = (30 / 24) * (30 / 6) ** (6 / 24); G = (si, ob, oh, ho)
+        f.write('# mixed gouge: grains of silica glass (BKS + 30-6 term, silanols) among the clay particles; glass - clay / Na+ / water: Coulomb + ClayFF Lennard-Jones\n')
+        f.write('pair_style hybrid/overlay buck/coul/long 10.0 ${rc} lj/cut/coul/long ${rc} mie/cut 3.5 lj/cut 10.0\n')
+        f.write(f'pair_coeff {si} {si} buck/coul/long 0.0 1.0 0.0  # Si-Si: Coulomb only\n')
+        for i, j in ((si, ob), (si, oh)): f.write(f'pair_coeff {i} {j} buck/coul/long {18003.7572 * ev:.4f} {1 / 4.87318:.6f} {133.5381 * ev:.4f}  # Si-O (BKS)\n')
+        for i, j in ((ob, ob), (ob, oh), (oh, oh)): f.write(f'pair_coeff {i} {j} buck/coul/long {1388.7730 * ev:.4f} {1 / 2.76:.6f} {175.0 * ev:.4f}  # O-O (BKS)\n')
+        for i, j in ((si, ob), (si, oh)): f.write(f'pair_coeff {i} {j} mie/cut {4 * 3.0976e-3 * ev / cm:.6f} 1.3136 30 6  # Si-O 30-6\n')
+        for i, j in ((ob, ob), (ob, oh), (oh, oh)): f.write(f'pair_coeff {i} {j} mie/cut {4 * 1.0511e-3 * ev / cm:.6f} 1.7792 30 6  # O-O 30-6\n')
+        for i, j in ((ob, oh), (oh, oh)): f.write(f'pair_coeff {i} {j} lj/cut 0.1554 3.1655413252962536  # silanol O - O: ClayFF O-O on top of BKS (the H has no core)\n')
+        for i in range(1, ntypes + 1):
+            for j in range(i, ntypes + 1):
+                if i in G and j in G:
+                    if ho in (i, j): f.write(f'pair_coeff {i} {j} lj/cut/coul/long 0.0 0.0  # {nm[i]} - {nm[j]}: Coulomb only\n')
+                    continue
+                e = (lj[i][0] * lj[j][0]) ** 0.5; sg = 0.5 * (lj[i][1] + lj[j][1]) if e > 0 else 0.0
+                f.write(f'pair_coeff {i} {j} lj/cut/coul/long {e:.6e} {sg:.6f}  # {nm[i]} - {nm[j]}\n')
+        for l in coef:
+            if not l.startswith('pair_coeff'): f.write(l + '\n')
+        f.write(f'bond_coeff {n_bt} 553.935 1.0  # O-H (silanol of the glass; ClayFF edge)\nangle_coeff {n_at} 30.0191 109.47  # Si-O-H (silanol of the glass; ClayFF edge)\n')
     f.write(f'bond_coeff {B_W} 554.1349 1.0  # O-H (water)\nangle_coeff {A_W} 45.7696 109.47  # HOH (water)\n')
-json.dump(dict(n_particles=a.n, n_water=n_w, atoms_per_particle=natp, n_atom_types=ntypes, type_hw=T_HW, type_ow=T_OW, clay_types=list(range(1, ntp + 1)),
+json.dump(dict(n_particles=a.n, n_water=n_w, atoms_per_particle=natp, n_atom_types=ntypes, type_hw=T_HW, type_ow=T_OW, clay_types=list(range(1, ntp_c + 1)),
+               n_grains=NG, atoms_per_grain=natg, mass_grain_amu=NG * mass_g, grain_types=list(range(ntp_c + 1, ntp + 1)), n_solid_types=ntp, grain_radius=float(Rg),
                mass_clay_amu=a.n * mass_p, S_initial=float(S), box=L.tolist(), seed=a.seed, nconf=a.nconf, mwmc=a.mwmc, stack=a.stack, d001=a.d001, tilt=a.tilt, box_mwmc=bw, lx=float(L[0])), open(f'{a.out}.json', 'w'), indent=1)
 print(f'wrote {a.out}.data, {a.out}.settings, {a.out}.json')

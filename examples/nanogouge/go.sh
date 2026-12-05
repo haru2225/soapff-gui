@@ -80,6 +80,10 @@
 #   MAXJOBS=5     at most 5 jobs of WALLTIME from this submission on (a job running now not counted), then the chain stops; the same command
 #                 again: 5 more (MAXJOBS=0: no limit).  MAXHOURS=72: the same in hours (WALLTIME=24: 3 jobs).  Without them the chain goes on
 #                 until the calculation is done.
+#   GRAIN=silica_grain.data NGRAIN=14   a mixed gouge: 14 grains of silica glass (one grain: silica_grain.py) among the N clay particles,
+#                 placed at random with them.  MWMC0 is then water / (clay + grains).  Force field: BKS inside the glass, ClayFF
+#                 elsewhere, Coulomb + ClayFF Lennard-Jones between them (build_gouge.py); the options mixed, nclay, thw, tow of in.all are set:
+#                 env GRAIN=silica_grain.data NGRAIN=14 MWMC0=0.05 ORIENT=nro NOSUB=1 ./go.sh 40 "5.6" one 16 RUN_N40_g14_w0.05
 #   NOSUB=1       build the structure only (RUN/gouge.data and RUN/gouge.xyz to look at in OVITO), submit nothing; the same command
 #                 without NOSUB then submits it
 #   NPT01=150000  steps of the NPT of 01 after the compaction of a loose structure (default 300000); CRATE=2e9 its compaction rate (1/s)
@@ -138,6 +142,13 @@ if [ "$LOOSE" = 1 ] || [ -n "$FABRIC" ]; then
 fi
 GB=$BASE; [ "$STACK" -gt 1 ] && GB=${GB}_stack$STACK; [ "$(awk -v w="$MWMC0" 'BEGIN{print (w + 0 == 3)}')" = 1 ] || GB=${GB}_w$MWMC0
 [ "$ORIENT" = po ] && GB=${GB}_po
+GRAIN=${GRAIN:-}; NGRAIN=${NGRAIN:-0}
+if [ -n "$GRAIN" ]; then
+  [ -f "$GRAIN" ] || { echo "GRAIN=$GRAIN: no such file (one grain of silica glass: python3 silica_grain.py --glass glass.data --like <particle data> -o silica_grain.data)"; exit 1; }
+  case "$NGRAIN" in [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;; *) echo "GRAIN=$GRAIN: give the number of grains, e.g. NGRAIN=14"; exit 1;; esac
+  [ "$STACK" = 1 ] && [ -z "$FABRIC$FROMFAB" ] || { echo "GRAIN: with single particles at random (no STACK, FABRIC, FROMFAB)"; exit 1; }
+  GB=${GB}_g$NGRAIN
+fi
 [ "$ORIENT" != po ] && [ -n "$SHAPE" ] && [ "${C02:-}" = z ] && GB=${GB}_tall     # the tall box of a dehydration along z (not the cube)
 [ "$TILT" != "$([ "$ORIENT" = po ] && echo 10 || echo 90)" ] && GB=${GB}_t$TILT
 # NRUN (a short test of the whole chain) never goes into a running folder: its own folder RUN_N<N>_test<NRUN> unless a 5th argument is given
@@ -277,7 +288,7 @@ if [ ! -f "$RUN/gouge.data" ]; then
     # seed 1 in another folder (a test, a rate series): built in RUN_N<N> and copied, so all of them start from the same structure
     OUT=$RUN; if [ "$SEED" = 1 ] && [ "$RUN" != "$GB" ]; then OUT=$GB; mkdir -p "$GB"; fi
     $PY build_gouge.py -n $N --mwmc $MWMC0 --nconf $NCONF --seed $SEED --stack $STACK ${D001:+--d001 $D001} --tilt $TILT \
-        $([ "$LOOSE" = 1 ] && echo "--box-mwmc $BOXW") $SHAPE -o "$OUT/gouge" || { echo "build_gouge.py failed"; exit 1; }
+        $([ "$LOOSE" = 1 ] && echo "--box-mwmc $BOXW") $SHAPE $([ -n "$GRAIN" ] && echo "--grain-data $GRAIN --ngrain $NGRAIN") -o "$OUT/gouge" || { echo "build_gouge.py failed"; exit 1; }
     if [ "$OUT" != "$RUN" ]; then cp "$GB/gouge.data" "$GB/gouge.settings" "$RUN/"; [ -f "$GB/gouge.json" ] && cp "$GB/gouge.json" "$RUN/"; echo "$RUN: structure built in $GB (for its real run too) and copied"; fi
   fi
   # another seed: LAMMPS uses it too (velocities, water removal, thermostat); job.sh reads lammps_seed
@@ -316,6 +327,12 @@ if [ -n "${DRYNS:-}" ]; then set_opt tdry "$DRYNS"; fi
 if [ -n "${NCONS:-}" ]; then set_opt ncons "$NCONS"; fi
 if [ -n "${CONSTOL:-}" ]; then set_opt constol "$CONSTOL"; fi
 if [ -n "${NCONSMAX:-}" ]; then set_opt nconsmax "$NCONSMAX"; fi
+# a mixed gouge (grains of silica glass in gouge.json): the solid types 1..nclay take in the grain types; the water types come after them
+jget() { sed -n "s/.*\"$1\": \([0-9][0-9]*\).*/\1/p" "$RUN/gouge.json" 2>/dev/null | head -1; }
+if [ "$(jget n_grains)" -gt 0 ] 2>/dev/null; then
+  set_opt mixed 1; set_opt nclay "$(jget n_solid_types)"; set_opt thw "$(jget type_hw)"; set_opt tow "$(jget type_ow)"
+  echo "$RUN: a mixed gouge, $(jget n_grains) grains of silica glass (types up to $(jget n_solid_types) solid, water $(jget type_hw) $(jget type_ow))"
+fi
 # a loose structure: compacted in 01 at the first normal stress (nro: iso, po: along z), the box damped (drag); no dehydration
 if [ "$LOOSE" = 1 ] && [ "$ST" = one ]; then
   set_opt c01 "$([ "$ORIENT" = po ] && echo z || echo iso)"

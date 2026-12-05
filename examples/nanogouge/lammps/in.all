@@ -83,6 +83,7 @@ variable T index 300.0                # K
 variable nclay index 18               # clay atom types 1..nclay (particles + Na)
 variable thw index 19
 variable tow index 20
+variable mixed index 0                # 1: a mixed gouge (clay particles + grains of silica glass, go.sh GRAIN=...): nclay counts the grain types too
 variable seed index 12345
 variable dump_group index clay        # atoms in the trajectories (clay or all)
 variable wdump index 0                 # 04: steps between frames of shear_<s>_water.dump (water + Na; 0 = none; 1000 = 1 ps at dt 1 fs)
@@ -156,6 +157,8 @@ print "in.all: run ${st}  sigma ${sigma}  kc ${kc}  kcs ${kcs}  kk ${kk}  from $
 processors * * * file procs.txt
 if "${fromdata} == 1" then "jump SELF read_data"
 read_restart all.restart
+# a mixed gouge has a hybrid pair style (BKS in the glass, ClayFF elsewhere); its pair_coeff lines are not kept in a restart file
+if "${mixed} == 1" then "include ${settings}"
 jump SELF read_done
 label read_data
 units real
