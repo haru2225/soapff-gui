@@ -17,6 +17,8 @@ first, at random).  The water content is then m_w / (clay + grains), and the for
 glass; between glass and clay, Na+, water the Coulomb term with the charges of each model and the Lennard-Jones terms of ClayFF (the glass
 atoms as ClayFF st, ob, oh, ho), so no bond forms between a grain and the clay; two grains that touch interact by BKS (they can weld).
     python build_gouge.py -n 40 --grain-data silica_grain.data --ngrain 14 --mwmc 0.05 --box-mwmc 2 --aspect 1 --nconf 10 -o gouge
+-n 0 with grains: a gouge of silica glass alone (the clay particle's data file still gives the types and the force field of the water):
+    python build_gouge.py -n 0 --grain-data silica_grain.data --ngrain 54 --mwmc 0.05 --box-mwmc 2 --aspect 1 --nconf 1 -o gouge
 """
 import argparse, json, os, re, sys
 import numpy as np
@@ -79,7 +81,7 @@ _here = os.path.dirname(os.path.abspath(__file__))
 _pk = _here if os.path.exists(os.path.join(_here, 'particle.data')) else os.path.join(_here, '..', 'montmorillonite_edge', 'out_clay_montmorillonite')
 p.add_argument('--particle-data', default=os.path.join(_pk, 'particle.data' if _pk == _here else 'system.data'), help='LAMMPS data file of one particle (soapff-gui)')
 p.add_argument('--particle-settings', default=os.path.join(_pk, 'particle.settings' if _pk == _here else 'system.settings'), help='its settings file')
-p.add_argument('-n', type=int, default=12, help='number of particles')
+p.add_argument('-n', type=int, default=12, help='number of particles (0 with --grain-data: grains of silica glass alone)')
 p.add_argument('--mwmc', type=float, default=3.0, help='initial water / clay mass ratio (paper: ~3)')
 p.add_argument('--aspect', type=float, default=40 / 24, help='Lz / Lx = Lz / Ly of the box (paper: 40 nm / 24 nm)')
 p.add_argument('--nconf', type=int, default=300, help='number of random configurations; the lowest-S one is kept (paper: 300)')
@@ -159,6 +161,7 @@ if NG:
     gpos0 = gpos0 - gpos0.mean(0); natg = len(gatoms); mass_g = sum(gm[t][0] for t in gtype); Rg = np.sqrt((gpos0 ** 2).sum(1)).max()
     n_bt = max(n_bt, max(b[1] for b in gbonds)); n_at = max(n_at, max(g[1] for g in gangles))
     print(f'grain: {natg} atoms, mass {mass_g:.0f} amu, radius {Rg:.1f} A; {NG} grains = {100 * NG * mass_g / (NG * mass_g + a.n * mass_p):.1f} % of the solid mass')
+if a.n == 0 and not NG: sys.exit('-n 0: only with grains (--grain-data, --ngrain): a gouge of silica glass alone')
 mass_solid = a.n * mass_p + NG * mass_g
 
 # ---------------------------------------------------------------- water (flexible SPC, ClayFF)
@@ -184,6 +187,7 @@ def rotmat(q):
 def mic(d): return d - L * np.round(d / L)
 
 def order_S(Rms):
+    if not Rms: return 0.0                     # no clay particle (grains of glass alone)
     Q = np.zeros((3, 3))
     for Rm in Rms:
         n = Rm[:, 2]; Q += 1.5 * np.outer(n, n) - 0.5 * np.eye(3)
